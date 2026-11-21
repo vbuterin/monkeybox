@@ -183,6 +183,15 @@ def require_cut_target(target):
 
 
 def copy_selection(target):
+    if target[2] is not None:
+        # One guest exec does clear, fixed Copy and the wait for the selection:
+        # three round trips cost ~3x the handshake and made an early Paste race.
+        try:
+            return text(endpoint(target, 'copy'))
+        except ClipboardFailure:
+            raise
+        except RuntimeError:
+            raise RuntimeError('application did not provide a text selection') from None
     # Do not export a previous clipboard when Copy has no selection or fails.
     # This deliberately clears the source local clipboard before requesting Copy.
     endpoint(target, 'clear')
@@ -215,19 +224,29 @@ def main():
         return run(resources)
 
 
+def record_activity(path, operation, duration=None):
+    # Payload-free UI metadata, not a clipboard history or synchronization.
+    event = path / 'activity.json'
+    temp = path / ('activity-' + uuid.uuid4().hex)
+    record = dict(at=time.monotonic(), operation=operation)
+    if isinstance(duration, int) and duration >= 0:
+        # Duration only; this path is latency-sensitive, so keep it observable.
+        record['ms'] = duration
+    temp.write_text(json.dumps(record))
+    temp.replace(event)
+
+
 def run(resources):
     os.umask(0o077)
+    started = time.monotonic()
     path = directory()
     action = sys.argv[1]
     if action == 'pulse':
-        # Payload-free UI metadata, not a clipboard history or synchronization.
-        event = path / 'activity.json'
-        temp = path / ('activity-' + uuid.uuid4().hex)
         operation = sys.argv[2] if len(sys.argv) > 2 else 'copy'
         if operation not in ('copy', 'export', 'paste', 'import', 'clear', 'cut', 'write'):
             raise RuntimeError('invalid activity')
-        temp.write_text(json.dumps(dict(at=time.monotonic(), operation=operation)))
-        temp.replace(event)
+        duration = sys.argv[3] if len(sys.argv) > 3 else ''
+        record_activity(path, operation, int(duration) if duration.isdigit() else None)
         return
     if action == 'watch':
         previous = None
@@ -283,11 +302,18 @@ def run(resources):
     if action in ('copy', 'export', 'paste', 'import', 'clear', 'cut', 'write'):
         # Nested helpers (binding echoes, double triggers) must not interleave:
         # a second clear would destroy the first helper's copied text mid-poll.
+        # A Paste that lands while a Copy is still in flight waits for that Copy
+        # instead of refusing: pressing the two keys quickly is normal usage.
         operation = resources.enter_context((path / 'operation.lock').open('a'))
-        try:
-            fcntl.flock(operation, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError('another clipboard operation is already running')
+        deadline = time.monotonic() + (3 if action in ('paste', 'import') else 0)
+        while True:
+            try:
+                fcntl.flock(operation, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('another clipboard operation is already running')
+                time.sleep(.02)
     with (path / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         buffer = path / 'buffer.json'
@@ -331,7 +357,7 @@ def run(resources):
                     raise RuntimeError('selection clipboard changed before Cut')
                 application_key(target, 'x', cut_identity)
             print(f'mbox clipboard: text exported; expires in {TTL} seconds', file=sys.stderr)
-            _diag(f'{action}: {len(data)} bytes buffered (ttl {TTL}s)')
+            _diag(f'{action}: {len(data)} bytes buffered (ttl {TTL}s, {round((time.monotonic() - started) * 1000)} ms)')
         elif action in ('import', 'paste', 'read'):
             if not buffer.exists():
                 raise ClipboardFailure(EXPIRED)
@@ -349,15 +375,26 @@ def run(resources):
                 return
             if focused() != target:
                 raise ClipboardFailure(FOCUS)
-            endpoint(target, 'import', data)
-            _diag(f'{action}: {len(data)} bytes delivered to {target}')
-            if action == 'paste':
-                application_key(target, 'v')
+            if action == 'paste' and target[2] is not None:
+                # Import and the fixed Paste key in one guest exec; the helper
+                # presses only after the compositor serves the new text.
+                endpoint(target, 'paste', data)
+                _diag(f'paste: {len(data)} bytes delivered to {target}')
                 print('mbox clipboard: text imported and Paste requested')
             else:
-                print('mbox clipboard: text imported; use ordinary Ctrl+V')
+                endpoint(target, 'import', data)
+                _diag(f'{action}: {len(data)} bytes delivered to {target}')
+                if action == 'paste':
+                    application_key(target, 'v')
+                    print('mbox clipboard: text imported and Paste requested')
+                else:
+                    print('mbox clipboard: text imported; use ordinary Ctrl+V')
         else:
             raise RuntimeError('expected copy, cut, paste, export, import, write, read or clear')
+        # The indicator flash is written by this process: a second interpreter
+        # start used to add more latency than the transfer itself.
+        record_activity(path, 'export' if action in ('cut', 'write') else action,
+                        round((time.monotonic() - started) * 1000))
 
 
 if __name__ == '__main__':

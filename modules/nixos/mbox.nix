@@ -455,9 +455,10 @@ let
   clipboard = pkgs.writeShellScriptBin "mbox-clipboard" ''
     case "''${1:-}" in
       copy|cut|paste|export|import|clear|write)
-        if ${pkgs.python3}/bin/python3 ${clipboardSource} "$@"; then
-          ${pkgs.python3}/bin/python3 ${clipboardSource} pulse "$(case "$1" in cut|write) echo export ;; *) echo "$1" ;; esac)"
-        else
+        # -I keeps /nix/store off sys.path: listing ~200k entries cost ~75 ms per
+        # interpreter start on this latency-sensitive path. The broker records
+        # its own duration for the bar flash, so no second process is needed.
+        ${pkgs.python3}/bin/python3 -I ${clipboardSource} "$@" || {
           status=$?
           case "$status" in
             20) reason='Focus changed or no application focused' ;;
@@ -468,8 +469,8 @@ let
           esac
           ${pkgs.libnotify}/bin/notify-send -u normal -t 4000 'mbox clipboard' "$reason" 2>/dev/null || true
           exit "$status"
-        fi ;;
-      *) exec ${pkgs.python3}/bin/python3 ${clipboardSource} "$@" ;;
+        } ;;
+      *) exec ${pkgs.python3}/bin/python3 -I ${clipboardSource} "$@" ;;
     esac
   '';
 

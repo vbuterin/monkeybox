@@ -2,12 +2,63 @@
 set -euo pipefail
 export XDG_RUNTIME_DIR=/tmp/mbox-clipboard-runtime
 export WAYLAND_DISPLAY=mbox-clipboard
+
+# One guest round trip per user action. The host broker used to clear, inject
+# the editing key and poll the selection as three separate exec sessions; every
+# session costs a vsock/virtio-fs handshake, so a Copy stayed in flight for
+# hundreds of ms after the application had already answered. Waiting where the
+# selection lives collapses that into one exec, and a Paste that arrives during
+# a Copy no longer has to be refused.
+# Only small guest-resident tools here: a host-store interpreter costs a cold
+# virtio-fs read of its whole runtime and can outlive the exec timeout.
+sync_copy() {
+    tmp=$(mktemp) || exit 1
+    trap 'rm -f "$tmp"' EXIT
+    # Clear first: a Copy that produces nothing must not leave the previous
+    # selection behind for the broker to export.
+    @@WL_COPY@@ --clear >/dev/null 2>&1 || true
+    @@KEY@@ copy || exit 1
+    i=0
+    while [ "$i" -lt 180 ]; do
+        if timeout 1 @@WL_PASTE@@ --no-newline --type text >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+            cat "$tmp"
+            exit 0
+        fi
+        sleep 0.01
+        i=$((i + 1))
+    done
+    exit 1
+}
+
+sync_paste() {
+    tmp=$(mktemp) || exit 1
+    trap 'rm -f "$tmp"' EXIT
+    cat >"$tmp" || exit 1
+    [ -s "$tmp" ] || exit 1
+    @@WL_COPY@@ --type 'text/plain;charset=utf-8' <"$tmp" >/dev/null 2>&1 || exit 1
+    # wl-copy daemonizes; press Paste only once the compositor really serves
+    # this text, otherwise the application pastes what it had before.
+    i=0
+    while [ "$i" -lt 80 ]; do
+        if timeout 1 @@WL_PASTE@@ --no-newline --type text >"$tmp.served" 2>/dev/null &&
+            cmp -s "$tmp" "$tmp.served"; then
+            @@KEY@@ paste && exit 0
+            exit 1
+        fi
+        sleep 0.01
+        i=$((i + 1))
+    done
+    exit 1
+}
+
 case "$1" in
     # Only fixed host-authorized editing actions, on this VM's LOCAL compositor.
     key-copy) exec @@KEY@@ copy ;;
     key-paste) exec @@KEY@@ paste ;;
     check-cut|key-cut)
         exec @@PYTHON@@ -I @@CUT@@ "$1" @@SWAYMSG@@ @@KEY@@ ;;
+    copy) sync_copy ;;
+    paste) sync_paste ;;
     clear) exec @@WL_COPY@@ --clear >/dev/null 2>&1 ;;
     export) exec @@WL_PASTE@@ --no-newline --type text ;;
     import) exec @@WL_COPY@@ --type 'text/plain;charset=utf-8' >/dev/null 2>&1 ;;
