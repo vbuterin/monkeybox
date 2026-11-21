@@ -60,12 +60,21 @@ ALSA
     [ -S "$runtime/pulse" ] || { echo 'mbox: audio relay timed out' >&2; exit 1; }
 fi
 if [ "$wayland" = 1 ]; then
-    # Without a GPU the guest has no usable hardware GL; force swrast so GL
-    # clients start deterministically. In GPU sessions the virtio render node
-    # must be visible to apps instead — llvmpipe here is what made on-screen
-    # WebGL crawl (documented in the Firefox evidence file).
-    if [ "${MBOX_GPU_ACTIVE:-0}" != 1 ]; then
+    # What GL stack the guest apps may use is decided by the nested compositor,
+    # not by whether a virtio render node exists. A GPU session whose compositor
+    # renders through SHM (pixman) cannot take dmabuf client buffers at all, so
+    # mesa's DRI3 handshake with Xwayland fails: Firefox's GL probe then errors
+    # out ("MESA-EGL: warning: DRI3 error") before the first frame and the app
+    # exits with status 1 — or hangs in poll with no window, the reported "m
+    # firefox does not open". llvmpipe is the only working GL stack on that path.
+    # The gles2 compositor keeps the virtio render node usable for apps instead —
+    # llvmpipe there is what made on-screen WebGL crawl (Firefox evidence file).
+    guest_renderer="${MBOX_GUEST_RENDERER:-pixman}"
+    if [ "${MBOX_GPU_ACTIVE:-0}" != 1 ] || [ "$guest_renderer" = pixman ]; then
         export LIBGL_ALWAYS_SOFTWARE=1
+        # The Firefox family defaults to EGL-on-X11, whose DRI3 probe is what
+        # fails above. GLX is served in-process by llvmpipe and needs no DRI3.
+        export MOZ_X11_EGL=0
     fi
     if [ "${MBOX_DIAGNOSTICS:-0}" = 1 ]; then
         # Modest default channels: loaded DLLs and process spawns trace most
