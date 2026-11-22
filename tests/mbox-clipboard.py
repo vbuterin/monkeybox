@@ -154,6 +154,26 @@ with tempfile.TemporaryDirectory(prefix='mbox-clipboard-policy-') as tmp:
         main('paste')
         assert calls[-1][1:] == ('import', b'fixture text')
         assert (d/'buffer.json').exists()
+    # A slow application is asked once and waited on, not polled every 50 ms:
+    # an Electron or X11 owner serves each request on its UI thread, and that
+    # repeated work is what froze windows for about a second per Copy.
+    asked = []
+    def slow_export(target, action, data=None):
+        if action != 'export':
+            return b''
+        asked.append(time.monotonic())
+        time.sleep(.35)
+        raise RuntimeError('clipboard endpoint failed')
+    with patch.object(b, 'focused', return_value=host), patch.object(b, 'endpoint', side_effect=slow_export), \
+            patch.object(b, 'application_key'):
+        try:
+            b.copy_selection(host)
+        except RuntimeError as exc:
+            assert 'did not provide' in str(exc), exc
+        else:
+            raise AssertionError('Copy accepted a stalled application')
+    assert len(asked) <= 2, asked
+    assert asked[1] - asked[0] >= .3, asked
     # Shell I/O is explicit host clipboard access, independent of focus.
     import io
     from types import SimpleNamespace

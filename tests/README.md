@@ -59,6 +59,12 @@ owned by the VM lifecycle, not by the supervisor's app process-group cleanup.
   `KEY` is the compiled `programs/mbox/clipboard-key.c` helper. It checks Copy,
   actual Paste insertion, MIME alias negotiation and the old reversed-wtype
   chord as a negative control. It never touches live desktop sockets or profiles.
+- `python3 tests/mbox-key-terminal.py ./result/bin/mbox` runs a private headless
+  Sway with a GTK fixture that claims each `app_id`, then checks the chord the
+  key helper resolves through `zwlr_foreign_toplevel_manager_v1`: a terminal
+  (`foot`, `alacritty`, `xterm`) must get XF86Copy/XF86Paste and never Ctrl+C,
+  which is SIGINT there, while editors and browsers keep Ctrl+C/Ctrl+V, `cut`
+  keeps Ctrl+X, and `copy-foot` still forces the semantic chord.
 
 
 ## Focus caret and playback-device switching

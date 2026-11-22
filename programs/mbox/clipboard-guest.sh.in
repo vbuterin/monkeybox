@@ -11,43 +11,79 @@ export WAYLAND_DISPLAY=mbox-clipboard
 # a Copy no longer has to be refused.
 # Only small guest-resident tools here: a host-store interpreter costs a cold
 # virtio-fs read of its whole runtime and can outlive the exec timeout.
+# $EPOCHREALTIME is a shell builtin, so timing never forks on this path.
+stamp() { T=$((10#${EPOCHREALTIME/./} / 1000)); }
+# Payload-free stage timings for the host log; stdout carries the payload.
+diag() { printf 'mbox diag [clipboard] guest %s\n' "$*" >&2; }
+
 sync_copy() {
     tmp=$(mktemp) || exit 1
     trap 'rm -f "$tmp"' EXIT
-    # Clear first: a Copy that produces nothing must not leave the previous
-    # selection behind for the broker to export.
+    stamp; t0=$T; deadline=$((T + 4000))
     @@WL_COPY@@ --clear >/dev/null 2>&1 || true
     @@KEY@@ copy || exit 1
-    i=0
-    while [ "$i" -lt 180 ]; do
-        if timeout 1 @@WL_PASTE@@ --no-newline --type text >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+    stamp; t1=$T; pressed=$T; repressed=0
+    # Ask for the data very few times. Every request makes an Electron or X11
+    # owner serialise its whole clipboard on its UI thread, so the old 10 ms
+    # poll (up to 180 requests) froze such windows for about a second. A fast
+    # failure only means the selection is not published yet: nothing was
+    # requested, so retrying that is free.
+    asked=0; tries=0
+    while :; do
+        stamp; read_start=$T
+        if timeout 2 @@WL_PASTE@@ --no-newline --type text >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+            stamp
+            diag "copy clear+key=$((t1 - t0)) wait=$((T - t1)) tries=$tries asked=$asked repress=$repressed"
             cat "$tmp"
             exit 0
         fi
-        sleep 0.01
-        i=$((i + 1))
+        stamp
+        if [ $((T - read_start)) -gt 300 ]; then
+            asked=$((asked + 1))
+            if [ "$asked" -gt 1 ]; then break; fi
+        fi
+        [ "$T" -lt "$deadline" ] || break
+        # An idle application may still be waking up (cold virtio-fs reads after
+        # a long pause) and can miss the first key press: ask it again rather
+        # than report a Copy the user made as failed.
+        if [ "$repressed" = 0 ] && [ $((T - pressed)) -ge 1200 ]; then
+            repressed=1
+            @@KEY@@ copy || exit 1
+        fi
+        sleep 0.02
+        tries=$((tries + 1))
     done
+    stamp
+    diag "copy gave up clear+key=$((t1 - t0)) wait=$((T - t1)) tries=$tries asked=$asked repress=$repressed"
     exit 1
 }
 
 sync_paste() {
     tmp=$(mktemp) || exit 1
-    trap 'rm -f "$tmp"' EXIT
+    trap 'rm -f "$tmp" "$tmp.served"' EXIT
+    stamp; t0=$T
     cat >"$tmp" || exit 1
     [ -s "$tmp" ] || exit 1
     @@WL_COPY@@ --type 'text/plain;charset=utf-8' <"$tmp" >/dev/null 2>&1 || exit 1
+    stamp; t1=$T
     # wl-copy daemonizes; press Paste only once the compositor really serves
-    # this text, otherwise the application pastes what it had before.
+    # this text, otherwise the application pastes what it had before. These
+    # reads are answered by our own wl-copy, not by the application.
     i=0
-    while [ "$i" -lt 80 ]; do
+    while [ "$i" -lt 60 ]; do
         if timeout 1 @@WL_PASTE@@ --no-newline --type text >"$tmp.served" 2>/dev/null &&
             cmp -s "$tmp" "$tmp.served"; then
-            @@KEY@@ paste && exit 0
-            exit 1
+            stamp; t2=$T
+            @@KEY@@ paste || exit 1
+            stamp; t3=$T
+            diag "paste import=$((t1 - t0)) served=$((t2 - t1)) key=$((t3 - t2)) ticks=$i"
+            exit 0
         fi
         sleep 0.01
         i=$((i + 1))
     done
+    stamp; t2=$T
+    diag "paste never served the payload after $((t2 - t1)) ms"
     exit 1
 }
 

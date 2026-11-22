@@ -291,12 +291,17 @@ let
     pname = "mbox-clipboard-key";
     version = "1";
     dontUnpack = true;
-    nativeBuildInputs = [ pkgs.pkg-config pkgs.wayland-scanner ];
+    nativeBuildInputs = [ pkgs.pkg-config pkgs.wayland-scanner pkgs.wlr-protocols ];
     buildInputs = [ pkgs.wayland pkgs.libxkbcommon ];
     buildPhase = ''
+      # The focused window's kind picks the chord: terminals bind XF86Copy and
+      # never Ctrl+C, which is SIGINT there.
+      toplevels=${pkgs.wlr-protocols}/share/wlr-protocols/unstable/wlr-foreign-toplevel-management-unstable-v1.xml
+      wayland-scanner client-header "$toplevels" foreign-toplevel.h
+      wayland-scanner private-code "$toplevels" foreign-toplevel.c
       wayland-scanner client-header ${../../programs/mbox/protocol/virtual-keyboard-unstable-v1.xml} virtual-keyboard.h
       wayland-scanner private-code ${../../programs/mbox/protocol/virtual-keyboard-unstable-v1.xml} virtual-keyboard.c
-      $CC -Wall -Wextra -Werror ${../../programs/mbox/clipboard-key.c} virtual-keyboard.c -I. \
+      $CC -Wall -Wextra -Werror ${../../programs/mbox/clipboard-key.c} virtual-keyboard.c foreign-toplevel.c -I. \
         $(pkg-config --cflags --libs wayland-client xkbcommon) -o mbox-clipboard-key
     '';
     doCheck = true;

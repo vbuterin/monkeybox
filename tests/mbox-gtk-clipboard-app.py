@@ -21,8 +21,13 @@ for name, result, args in (
     ('g_signal_connect_data', C.c_ulong, [C.c_void_p, C.c_char_p, C.c_void_p, C.c_void_p, C.c_void_p, C.c_int]),
     ('gdk_event_get_keyval', C.c_int, [C.c_void_p, C.POINTER(C.c_uint)]),
     ('gdk_event_get_state', C.c_int, [C.c_void_p, C.POINTER(C.c_uint)]),
+    ('g_set_prgname', None, [C.c_char_p]),
 ):
     f = getattr(g, name); f.restype = result; f.argtypes = args
+# GTK3 derives the Wayland app_id from the program class, so a test can claim
+# to be a terminal and check which chord the key helper picks for it.
+if len(sys.argv) > 3:
+    g.g_set_prgname(sys.argv[3].encode())
 assert g.gtk_init_check(None, None)
 window = g.gtk_window_new(0)
 entry = g.gtk_entry_new()

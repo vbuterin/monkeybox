@@ -33,7 +33,7 @@ class ClipboardFailure(RuntimeError):
 FOCUS, SESSION, TEXT, EXPIRED = 20, 21, 22, 23
 
 
-def bounded(argv, env=None, data=None, discard=False):
+def bounded(argv, env=None, data=None, discard=False, limit=8):
     # Regular temporary stdin avoids bidirectional pipe deadlocks. Runtime dir
     # is private; contents are unlinked before the subprocess is started.
     import tempfile
@@ -41,17 +41,20 @@ def bounded(argv, env=None, data=None, discard=False):
         if data is not None:
             stdin.write(data)
         stdin.seek(0)
+        # Diagnostics keep the endpoint's own stderr (the guest helper's
+        # payload-free stage timings) instead of dropping it on the floor.
         p = subprocess.Popen(argv, env=env, stdin=stdin, stdout=subprocess.DEVNULL if discard else subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+                             stderr=None if os.environ.get('MBOX_DIAGNOSTICS') == '1' else subprocess.DEVNULL,
+                             start_new_session=True)
         out = bytearray()
         try:
             sel = selectors.DefaultSelector()
             if discard:
-                if p.wait(timeout=8):
+                if p.wait(timeout=limit):
                     raise RuntimeError('clipboard endpoint failed')
                 return b''
             sel.register(p.stdout, selectors.EVENT_READ)
-            deadline = time.monotonic() + 8
+            deadline = time.monotonic() + limit
             while True:
                 if time.monotonic() >= deadline:
                     raise RuntimeError('clipboard operation timed out')
@@ -133,12 +136,15 @@ def endpoint(target, action, data=None):
         argv = (['@@WL_PASTE@@', '--no-newline', '--type', 'text']
                 if action == 'export' else ['@@WL_COPY@@', '--clear']
                 if action == 'clear' else ['@@WL_COPY@@', '--type', 'text/plain;charset=utf-8'])
-        return bounded(argv, data=data, discard=action != 'export')
+        return bounded(argv, data=data, discard=action != 'export',
+                       limit=2 if action == 'export' and data is None else 8)
     env = dict(os.environ, MSB_HOME=session['msb_home'],
                MSB_LIBKRUNFW_PATH=session['firmware'])
+    # A Copy waits where the selection lives, and an application that has just
+    # been woken from idle can need a couple of seconds to answer.
     argv = [session['msb'], 'exec', session['sandbox'], '--no-tty', '--stream',
-            '--quiet', '--timeout', '5s', '--user', session['user'], '--',
-            '@@GUEST@@', action]
+            '--quiet', '--timeout', '6s' if action == 'copy' else '5s',
+            '--user', session['user'], '--', '@@GUEST@@', action]
     return bounded(argv, env=env, data=data)
 
 
@@ -196,16 +202,29 @@ def copy_selection(target):
     # This deliberately clears the source local clipboard before requesting Copy.
     endpoint(target, 'clear')
     application_key(target, 'c')
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + 3
+    # Ask for the data at most twice. Every request makes an Electron or X11
+    # owner serialise its whole clipboard on its UI thread, so the old 50 ms
+    # poll (40 requests) froze Signal-like windows for about a second. A fast
+    # failure only means the selection is not published yet: nothing was
+    # requested, so retrying is free.
+    asked = 0
     while time.monotonic() < deadline:
-        if focused() != target:
-            raise ClipboardFailure(FOCUS)
+        started = time.monotonic()
         try:
-            return text(endpoint(target, 'export'))
+            data = text(endpoint(target, 'export'))
+            if focused() != target:
+                raise ClipboardFailure(FOCUS)
+            return data
         except ClipboardFailure:
             raise
         except RuntimeError:
-            time.sleep(.05)
+            asked += 1
+            if time.monotonic() - started > .3 and asked > 1:
+                break
+            if focused() != target:
+                raise ClipboardFailure(FOCUS)
+            time.sleep(.02)
     raise RuntimeError('application did not provide a text selection')
 
 
