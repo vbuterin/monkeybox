@@ -41,6 +41,17 @@ fi
 # MBOX_GUEST_RENDERER=gles2 stays available to bisect the relay itself.
 guest_renderer="${MBOX_GUEST_RENDERER:-pixman}"
 export WLR_BACKENDS=wayland WLR_RENDERER="$guest_renderer" WLR_LIBINPUT_NO_DEVICES=1
+# Firefox-family apps go native Wayland on the nested compositor. Their X11
+# path is dead twice over in a GPU guest: waypipe's Xwayland has no GLX
+# provider, and mesa 26.3 removed the DRI2 swrast EGL-on-X11 backend, so
+# MOZ_X11_EGL cannot fall back either (WEBGLFPS context=null, 2026-11-23).
+# On the direct sway connection the window lands in the guest desktop, and
+# EGL takes the llvmpipe wayland path (glmark2-es2-wayland: 522 fps) —
+# hardware EGL is not offered here because the pixman renderer exposes no
+# usable dmabuf feedback to clients. Only set in the nested desktop: on the
+# plain -v waypipe transport GTK's wayland IM hits a NULL-seat race at
+# startup (get_text_input marshalling error, firefox SIGSEGV).
+export MOZ_ENABLE_WAYLAND=1
 export WAYLAND_DISPLAY="$outer_display"
 export MBOX_XIM_SOCKET="$XDG_RUNTIME_DIR/xim.sock"
 export MBOX_CARET_FILE="$XDG_RUNTIME_DIR/caret"

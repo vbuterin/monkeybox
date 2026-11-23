@@ -10,6 +10,14 @@
 # guest scripts (desktop-guest waypipe) opt into GPU paths. Execs the session.
 export VK_DRIVER_FILES="@@MESA_VENUS_ICD@@${VK_DRIVER_FILES:+:$VK_DRIVER_FILES}"
 export __EGL_VENDOR_LIBRARY_FILENAMES="@@MESA_VENUS_EGL_VENDOR@@${__EGL_VENDOR_LIBRARY_FILENAMES:+:$__EGL_VENDOR_LIBRARY_FILENAMES}"
+# The gbm/surfaceless EGL path does not auto-detect the virtio device in the
+# guest; eglinfo only reported the host GPU with GALLIUM_DRIVER=virgl. Vulkan
+# is unaffected by this variable.
+# Desktop software sessions ask for llvmpipe (MBOX_SOFT_GL from
+    # desktop-guest); virgl here would override and die on their X11 probe.
+    if [ "${MBOX_SOFT_GL:-0}" != 1 ]; then
+        export GALLIUM_DRIVER="${GALLIUM_DRIVER:-virgl}"
+    fi
 export MBOX_GPU_ACTIVE=1
 # Firefox-family defaults for the GPU guest. MOZ_X11_EGL=1 keeps Firefox on
 # EGL instead of GLX (Xwayland-under-waypipe offers no GLX provider).

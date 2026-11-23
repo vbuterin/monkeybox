@@ -71,10 +71,26 @@ if [ "$wayland" = 1 ]; then
     # llvmpipe there is what made on-screen WebGL crawl (Firefox evidence file).
     guest_renderer="${MBOX_GUEST_RENDERER:-pixman}"
     if [ "${MBOX_GPU_ACTIVE:-0}" != 1 ] || [ "$guest_renderer" = pixman ]; then
+        # Software fallback: llvmpipe EGL. gpu-guest (inner) must not export
+        # GALLIUM_DRIVER=virgl on this path: it outranks the software driver
+        # selection and dies on the X11 probe; that export is only for the
+        # direct render-node and glamor paths.
+        export MBOX_SOFT_GL=1
         export LIBGL_ALWAYS_SOFTWARE=1
-        # The Firefox family defaults to EGL-on-X11, whose DRI3 probe is what
-        # fails above. GLX is served in-process by llvmpipe and needs no DRI3.
-        export MOZ_X11_EGL=0
+        # EGL+llvmpipe works over XShm even without DRI3, but GLX has no
+        # provider in waypipe's Xwayland at all — the old MOZ_X11_EGL=0 made
+        # Firefox report context=null, i.e. no WebGL whatsoever.
+        export MOZ_X11_EGL=1
+    fi
+    # With glamor (MBOX_XWAYLAND_GLAMOR=1, satellite wrapper) the software
+    # workaround inverts: Xwayland implements DRI3/present on its own EGL
+    # context, so clients reach the virtio render node even with a SHM
+    # compositor, while LIBGL_ALWAYS_SOFTWARE would push glamor itself onto
+    # llvmpipe. Hardware EGL clients still freeze the guest in the DRI3
+    # buffer exchange (2026-11-23 bisect), so this stays opt-in.
+    if [ "${MBOX_GPU_ACTIVE:-0}" = 1 ] && [ "${MBOX_XWAYLAND_GLAMOR:-0}" = 1 ]; then
+        unset LIBGL_ALWAYS_SOFTWARE
+        export MOZ_X11_EGL=1
     fi
     if [ "${MBOX_DIAGNOSTICS:-0}" = 1 ]; then
         # Modest default channels: loaded DLLs and process spawns trace most
@@ -123,6 +139,14 @@ if [ "$wayland" = 1 ]; then
         # here — gpu-guest's export sits deeper in the wrapper chain and only
         # reaches the session command itself.
         export __EGL_VENDOR_LIBRARY_FILENAMES="@@MESA_VENUS_EGL_VENDOR@@${__EGL_VENDOR_LIBRARY_FILENAMES:+:$__EGL_VENDOR_LIBRARY_FILENAMES}"
+        # Xwayland glamor (DRI3 for X11 hardware GL) renders through EGL on the
+        # render node and needs the same hint as surfaceless clients. Only with
+        # glamor: the software fallback (MBOX_SOFT_GL above) must not see it —
+        # virgl outranks the software driver selection and dies on its X11
+        # probe (eglinfo 2026-11-23: DRI2 screen creation gone in mesa 26.3).
+        if [ "${MBOX_XWAYLAND_GLAMOR:-0}" = 1 ]; then
+            export GALLIUM_DRIVER="${GALLIUM_DRIVER:-virgl}"
+        fi
         # The guest's venus Vulkan ICD aborts (SIGABRT in vkGetMemoryFdPropertiesKHR)
         # when waypipe imports a linear dmabuf — e.g. the compositor's own output
         # buffer — killing the whole connection process. GBM import of the same

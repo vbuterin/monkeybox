@@ -281,10 +281,23 @@ let
   # DISPLAY as argv[1], then -listenfd descriptors inherited across exec, and
   # sets WAYLAND_DISPLAY. Keep satellite compatible with that contract on upgrades.
   # Never expose the host X socket; enforce SHM/no-TCP after forwarded arguments.
+  # -glamor none keeps software Xwayland for ordinary guests: without the GPU
+  # preamble there is no EGL vendor ICD, so glamor init would just fail. With
+  # MBOX_XWAYLAND_GLAMOR=1 a GPU session (MBOX_GPU_ACTIVE=1) drops it, which
+  # gives Xwayland DRI3 so hardware GL clients reach the virtio render node
+  # (virgl) instead of llvmpipe. NOT the default yet: a hardware EGL client
+  # doing the DRI3 buffer exchange with glamor Xwayland freezes the whole
+  # guest (silent kernel stall; bisected 2026-11-23, see the webgl evidence
+  # file). Default stays -glamor none, which keeps the llvmpipe EGL fallback
+  # working.
   guestSatellite = pkgs.writeShellScriptBin "xwayland-satellite" ''
     display=$1
     shift
-    exec ${pkgs.xwayland-satellite}/bin/xwayland-satellite "$display" "$@" -glamor none -nolisten tcp
+    glamorArgs=(-glamor none)
+    if [ "''${MBOX_XWAYLAND_GLAMOR:-0}" = 1 ] && [ "''${MBOX_GPU_ACTIVE:-0}" = 1 ]; then
+      glamorArgs=()
+    fi
+    exec ${pkgs.xwayland-satellite}/bin/xwayland-satellite "$display" "$@" ''${glamorArgs[@]} -nolisten tcp
   '';
 
   clipboardKey = pkgs.stdenv.mkDerivation {
