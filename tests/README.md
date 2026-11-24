@@ -65,6 +65,16 @@ owned by the VM lifecycle, not by the supervisor's app process-group cleanup.
   (`foot`, `alacritty`, `xterm`) must get XF86Copy/XF86Paste and never Ctrl+C,
   which is SIGINT there, while editors and browsers keep Ctrl+C/Ctrl+V, `cut`
   keeps Ctrl+X, and `copy-foot` still forces the semantic chord.
+- `tests/vkbd-sleep.c` is a manual seat tool, not an automated test: compile it
+  (wayland-client + libxkbcommon, headers via wayland-scanner against
+  `programs/mbox/protocol/virtual-keyboard-unstable-v1.xml`) and run it against
+  a seat to keep one virtual keyboard attached forever. Headless compositors
+  cannot deliver keys (seat caps 0), and a nested-Sway client that maps before
+  any keyboard exists logs `ime::enter() before keyboard_enter` and confuses
+  foot; holding a keyboard open avoids both, which is what the 2026-11-24
+  delivery probes in the nixos-example evidence used. The keymap fd must be
+  memfd/real-file backed — wlroots mmaps it and a pipe fails with a
+  `no memory` protocol error.
 
 
 ## Focus caret and playback-device switching
