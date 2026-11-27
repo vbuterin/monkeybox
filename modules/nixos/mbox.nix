@@ -125,6 +125,13 @@ let
           mkdir -p .${guestFontPath p}
           cp -rL ${p}/share/fonts/. .${guestFontPath p}/
         '') guestFontPackages)
+        # Firefox's camera reaches the guest only through the PipeWire portal
+        # (no /dev/video* exists); allow-pipewire defaults off on X11 sessions,
+        # so ship the pref as a system-wide enterprise policy at the standard
+        # Linux path. Status "default" keeps it user-overridable. Measured end
+        # to end in tests/mbox-camera-synthetic.py production mode.
+        "mkdir -p ./etc/firefox/policies"
+        "printf '%s' '{\"Preferences\":{\"media.webrtc.camera.allow-pipewire\":{\"Value\":true,\"Status\":\"default\"}}}' > ./etc/firefox/policies/policies.json"
         "mkdir -p ./etc/fonts"
         "ln -s ${guestFontsConf} ./etc/fonts/fonts.conf"
         "printf 'root:x:0:0:root:/root:/bin/sh\\n' > ./etc/passwd"

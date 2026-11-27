@@ -13,11 +13,19 @@ struct camera {
     struct pw_main_loop *loop;
     struct pw_stream *stream;
     struct spa_source *timer;
+    struct spa_source *grace;
     struct spa_video_info_raw format;
     size_t input_used;
+    int capturing;
+    enum pw_stream_state state;
     unsigned char incoming[320*240*4];
     unsigned char latest[320*240*4];
 };
+static void control(unsigned char value) {
+    /* Same vsock, opposite direction. A dead socket surfaces as stdin EOF. */
+    ssize_t n = write(STDIN_FILENO, &value, 1);
+    (void)n;
+}
 static void input_ready(void *arg, int fd, uint32_t mask) {
     struct camera *c=arg;
     (void)mask;
@@ -67,11 +75,30 @@ static void format(void *arg, uint32_t id, const struct spa_pod *param) {
     pw_stream_update_params(c->stream,params,1);
 }
 static void tick(void *arg,uint64_t n) { (void)n; struct camera *c=arg; pw_stream_trigger_process(c->stream); }
+static void grace_fire(void *arg, uint64_t expired) {
+    (void)expired;
+    struct camera *c = arg;
+    struct timespec zero = {0,0};
+    pw_loop_update_timer(pw_main_loop_get_loop(c->loop), c->grace, &zero, &zero, false);
+    if (c->capturing && c->state != PW_STREAM_STATE_STREAMING) {
+        control('0');
+        c->capturing = 0;
+    }
+}
 static void state(void *arg,enum pw_stream_state old,enum pw_stream_state next,const char *error) {
     (void)old; (void)error; struct camera *c=arg;
-    struct timespec value={0,1}, interval={0,40000000};
-    if (next!=PW_STREAM_STATE_STREAMING) value.tv_nsec=interval.tv_nsec=0;
-    pw_loop_update_timer(pw_main_loop_get_loop(c->loop),c->timer,&value,&interval,false);
+    struct timespec value={0,1}, interval={0,40000000}, grace={0,300000000}, once={0,0};
+    c->state = next;
+    if (next==PW_STREAM_STATE_STREAMING) {
+        if (!c->capturing) { control('1'); c->capturing=1; }
+        pw_loop_update_timer(pw_main_loop_get_loop(c->loop),c->grace,&once,&once,false);
+        pw_loop_update_timer(pw_main_loop_get_loop(c->loop),c->timer,&value,&interval,false);
+    } else {
+        pw_loop_update_timer(pw_main_loop_get_loop(c->loop),c->timer,&once,&once,false);
+        /* Short idle grace: a consumer handoff must not blink the host camera. */
+        if (c->capturing)
+            pw_loop_update_timer(pw_main_loop_get_loop(c->loop),c->grace,&grace,&once,false);
+    }
 }
 static void stop(void *arg,int signum) { (void)signum; pw_main_loop_quit(((struct camera *)arg)->loop); }
 int main(int argc,char **argv) {
@@ -85,6 +112,7 @@ int main(int argc,char **argv) {
         if (!pw_loop_add_io(pw_main_loop_get_loop(c.loop),STDIN_FILENO,SPA_IO_IN|SPA_IO_HUP,true,input_ready,&c)) return 1;
     }
     c.timer=pw_loop_add_timer(pw_main_loop_get_loop(c.loop),tick,&c);
+    c.grace=pw_loop_add_timer(pw_main_loop_get_loop(c.loop),grace_fire,&c);
     pw_loop_add_signal(pw_main_loop_get_loop(c.loop),SIGTERM,stop,&c);
     pw_loop_add_signal(pw_main_loop_get_loop(c.loop),SIGINT,stop,&c);
     static const struct pw_stream_events events={PW_VERSION_STREAM_EVENTS,.state_changed=state,.param_changed=format,.process=process};

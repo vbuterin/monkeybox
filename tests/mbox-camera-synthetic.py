@@ -41,11 +41,23 @@ with tempfile.TemporaryDirectory(prefix='mbox-camera-synthetic-') as tmp:
                     try: client,_ = listener.accept(); break
                     except socket.timeout: pass
                 if client is None: return
-                client.settimeout(2)
+                client.settimeout(.5)
                 # Distinct horizontal bands, unlike the guest's XY gradient.
                 frame = b''.join(bytes((0,0,255,255) if y<120 else (0,255,0,255))*320 for y in range(240))
+                # Demand-driven mirror of the real bridge: capture only while
+                # the production source reports a streaming consumer.
+                streaming = False
                 while not stop.is_set():
-                    client.sendall(frame); stop.wait(.04)
+                    try:
+                        data = client.recv(1)
+                        if not data: break
+                        if data == b'1': streaming = True
+                        elif data == b'0': streaming = False
+                    except socket.timeout: pass
+                    if streaming:
+                        try: client.sendall(frame)
+                        except (BrokenPipeError,ConnectionResetError,socket.timeout): streaming = False
+                        stop.wait(.04)
             except (BrokenPipeError,ConnectionResetError,socket.timeout): pass
             finally:
                 if client: client.close()
@@ -61,8 +73,13 @@ with tempfile.TemporaryDirectory(prefix='mbox-camera-synthetic-') as tmp:
         (root/'project/browser.py').write_bytes((root_repo/'tests/mbox-camera-browser.py').read_bytes())
         guest_command = [helper,python,'browser.py',firefox]
     try:
-        result = subprocess.run([wrapper,str(root/'project'),'--memory','4G','--network','blocked','--env','MBOX_CAMERA_BRIDGE='+str(int(bridge)),'--env','MBOX_CAMERA_TRACE='+os.environ.get('MBOX_CAMERA_TRACE','0'),'--',*guest_command],
-                            env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=300)
+        extra_env = [('MBOX_CAMERA_DELAY', 'MBOX_CAMERA_DELAY')]
+        env_args = ['--env','MBOX_CAMERA_BRIDGE='+str(int(bridge)),'--env','MBOX_CAMERA_TRACE='+os.environ.get('MBOX_CAMERA_TRACE','0')]
+        for key, lookup in extra_env:
+            if os.environ.get(lookup) is not None:
+                env_args += ['--env', key + '=' + os.environ[lookup]]
+        result = subprocess.run([wrapper,str(root/'project'),'--memory','4G','--network','blocked',*env_args,'--',*guest_command],
+                                env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=600)
     finally:
         stop.set()
         if thread: thread.join(timeout=4)

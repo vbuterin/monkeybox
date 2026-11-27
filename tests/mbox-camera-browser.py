@@ -8,6 +8,9 @@ import sys
 import tempfile
 
 async def main():
+    # Idle delay between bridge start and first camera use, to observe whether
+    # the production service survives a period without any consumer.
+    await asyncio.sleep(float(os.environ.get('MBOX_CAMERA_DELAY', '0')))
     result=asyncio.get_running_loop().create_future()
     page=b'''<video id="v" autoplay muted></video><canvas id="c"></canvas><script>
 (async()=>{let r;try{const s=await navigator.mediaDevices.getUserMedia({video:true,audio:false});
@@ -31,12 +34,18 @@ fetch('/result',{method:'POST',body:JSON.stringify(r)});})();</script>'''
     server=await asyncio.start_server(http,'127.0.0.1',0)
     with tempfile.TemporaryDirectory(dir='/dev/shm',prefix='camera-browser-') as tmp:
         profile=Path(tmp)
-        (profile/'user.js').write_text('''user_pref("media.webrtc.camera.allow-pipewire",true);
-user_pref("media.navigator.permission.disabled",true);
+        prefs='''user_pref("media.navigator.permission.disabled",true);
 user_pref("gfx.bundled-fonts.activate",0);
 user_pref("browser.aboutwelcome.enabled",false);
 user_pref("browser.startup.homepage_override.mstone","ignore");
-''')
+'''
+        if not os.environ.get('MBOX_CAMERA_NO_PREFS'):
+            # By default force the portal path via user.js. With
+            # MBOX_CAMERA_NO_PREFS=1 the test instead exercises the shipped
+            # /etc/firefox/policies/policies.json from the base image.
+            prefs='user_pref("media.webrtc.camera.allow-pipewire",true);
+'+prefs
+        (profile/'user.js').write_text(prefs)
         env=dict(os.environ,HOME=tmp,TMPDIR='/dev/shm',XDG_CACHE_HOME=tmp+'/cache')
         with open('production-browser.log','w') as log:
             p=subprocess.Popen([sys.argv[1],'--headless','--no-remote','--profile',tmp,

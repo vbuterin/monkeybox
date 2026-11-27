@@ -68,6 +68,7 @@ with patch.object(os,'open',open_device),patch.object(os,'fstat',fstat_device):
                 time.sleep(.02)
             client.settimeout(3)
             client.connect(str(path))
+            client.sendall(b'1')
             data = bytearray()
             while len(data) < 320*240*4:
                 chunk = client.recv(320*240*4-len(data))
@@ -92,10 +93,31 @@ with patch.object(os,'open',open_device),patch.object(os,'fstat',fstat_device):
                 bridge.send_signal(signal.SIGHUP)
             elif case == 'term':
                 bridge.terminate()
-            # stall: no more bytes, so the existing 5-second watchdog must fire.
-            bridge.wait(timeout=10)
-            assert poll.poll(1500), f'{case}: capture child survived bridge exit (orphan reproduced)'
-            print(f'PASS: {case}: capture child exited with bridge')
+            else:
+                # stall: the fixture delivers one frame then hangs. The watchdog
+                # must end the session and reap the capture child, while the
+                # bridge itself persists for later sessions.
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    try:
+                        assert poll.poll(200), 'capture child survived session end (orphan)'
+                        break
+                    except AssertionError:
+                        if bridge.poll() is not None:
+                            raise
+                else:
+                    raise AssertionError('stall: watchdog never fired')
+                assert bridge.poll() is None, 'bridge must survive a stalled session'
+                bridge.terminate()
+            if case != 'stall':
+                bridge.wait(timeout=10)
+            else:
+                bridge.wait(timeout=6)
+            if case != 'stall':
+                assert poll.poll(1500), f'{case}: capture child survived bridge exit (orphan reproduced)'
+                print(f'PASS: {case}: capture child exited with bridge')
+            else:
+                print('PASS: stall: watchdog reaped the capture child, bridge persisted')
         finally:
             client.close()
             if bridge.poll() is None:
