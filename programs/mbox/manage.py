@@ -691,7 +691,21 @@ def watch_borders(swaymsg):
                     try:
                         records.append(load(path.stem))
                     except (OSError, RuntimeError, ValueError, KeyError):
-                        pass
+                        # Self-cleaning registry: a SIGKILLed launcher leaves
+                        # its record behind, and stale files are skipped but
+                        # never pruned, so the registry only ever grew. Prune
+                        # the provably dead ones here; unreadable records are
+                        # left alone because their writer may be mid-create.
+                        try:
+                            record = read_record(path.stem)
+                            if f'{record["pid"]}-{record["start"]}' != path.stem:
+                                path.unlink(missing_ok=True)
+                                continue
+                            live(record)
+                        except RuntimeError:
+                            path.unlink(missing_ok=True)
+                        except (OSError, ValueError, KeyError):
+                            pass
             desired = border_targets(nodes, records, socket_path)
             # Read back compositor state: also recovers after service restarts.
             if desired and any('mbox_outline' not in n for n in nodes if n['id'] in desired):

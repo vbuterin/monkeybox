@@ -628,6 +628,15 @@ trap 'cancel_run 143' TERM
 # Management already pins/kills this launcher's descendants. Never stop by
 # sandbox name here: another invocation may have replaced that name meanwhile.
 trap 'exit 138' USR1
+# Launch-time sweep: SIGKILLed or crashed boxes leave their /tmp/mbox-* runtime
+# directories behind (the EXIT trap only runs for the launcher that survives).
+# Without this they accumulate on /tmp for the whole uptime of the machine and
+# everything touching /tmp gets slower. Only this user's own directories, and
+# only ones idle for a week, so an active box's runtime is never swept.
+if [ "$DRY_RUN" != 1 ]; then
+    find /tmp -maxdepth 1 -user "$(id -u)" -name 'mbox-*' -type d -mmin +10080 \
+        -exec rm -rf -- {} + 2>/dev/null || true
+fi
 if [ ${#NIX_CACHE_PATHS[@]} -gt 0 ]; then
     if [ "$SHARE_STORE" != 1 ]; then
         echo 'mbox: --nix-cache requires programs.mbox.shareNixStore = true; the guest Nix executable still runs from the read-only host store' >&2

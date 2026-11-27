@@ -41,7 +41,9 @@ msb system log, section order, and no logs directory without the flag.
   command exit, outer-window close, and wrapper cancellation; verifies app,
   supervisor, Sway, satellite and XIM descendants no longer run. On a harness
   supplying ambient capabilities, run under `capsh --caps= -- -c '…'` so bwrap
-  can create its normal unprivileged namespace.
+  can create its normal unprivileged namespace. The guest X display is picked
+  per session from the wrapper pid with stale-lock cleanup and live-lock skip,
+  not the old fixed `:20` a SIGKILLed box could strand a stale socket on.
 
 All fixtures use disposable HOME/runtime and synthetic commands, not live apps,
 input or profiles. These are component/integration tests, not proof of packaged
@@ -50,6 +52,13 @@ owned by the VM lifecycle, not by the supervisor's app process-group cleanup.
 
 ## Host clipboard and focus regressions
 
+- `python3 tests/mbox-clipboard.py` and `python3 tests/mbox-clipboard-janitor.py`
+  are the broker's policy tests without a clipboard, compositor or VM. The
+  janitor test covers the bounded background helpers: the singleton janitor
+  (expired buffers, dead/reused/corrupt session registrations, abandoned temps,
+  duty-cycle exit), the watcher's invisible serial-0 keepalive and its
+  broken-pipe termination, and PR_SET_PDEATHSIG parent-death handling. Both are
+  included in the flake policy gate.
 - `python3 tests/mbox-sway-focus.py` compiles the actual patch additions against
   a small seat/device fixture: removal restores a surviving keyboard (including
   grouped keyboards), healthy focus never cycles, and popups/layers/grabs/input
@@ -282,3 +291,57 @@ python3 tests/mbox-publish-forward.py
 The Nix build sandbox has no non-loopback address, so this test is not part of the
 `policy` check. The end-to-end path, a real VM with a server bound to the guest's
 127.0.0.1, is recorded in `evidence/mbox-published-port-bind-address.log`.
+
+## Bounded background work (2026-11-27)
+
+The session's long-lived and per-operation helpers were made airtight: bounded
+memory, no accumulation, no dangling processes.
+
+- `programs/mbox/clipboard.py` no longer spawns one sleeping Python interpreter
+  per copy (the old 300 s expirer). A single flock-guarded janitor sweeps the
+  expired transfer buffer, dead/reused/corrupt `session-*.json` registrations
+  (60 s mid-write grace) and abandoned activity temp files, exits when nothing
+  remains, and is capped at 30 minutes. Every transfer path respawns it if it
+  is gone.
+- The `watch` stream helper (bar flash events) is bounded by its reader: a
+  30 s serial-0 keepalive (ignored by the panel) breaks on a dead pipe, and
+  `PR_SET_PDEATHSIG` kills it when the bar dies. Reloads and crashes can no
+  longer accumulate 0.15 s pollers.
+- `programs/mbox/manage.py`'s borders watcher prunes provably dead registry
+  records (dead pid or pid/start mismatch) instead of skipping them forever;
+  unreadable records are left to their writer.
+- `programs/mbox/mbox.sh.in` sweeps this user's `/tmp/mbox-*` directories idle
+  for more than a week at launch, so SIGKILLed boxes no longer leak runtime
+  directories into `/tmp` until reboot.
+- `programs/mbox/clipboard-desktop.sh.in` derives the guest X display from the
+  wrapper pid (stale-lock cleanup, live-lock skip) instead of a fixed `:20`,
+  which a SIGKILLed box could strand a stale socket on.
+- `tests/mbox-clipboard-janitor.py` covers janitor expiry/pruning/duty-cycle,
+  the singleton lock, the watcher keepalive and broken-pipe termination, and
+  parent-death handling. Included in the flake policy gate.
+
+Host-side long-lived user units (fcitx5, noctalia, mbox-window-borders) get
+memory ceilings and restart policy in the nixos-example configuration; fcitx5
+moves from an unsupervised XDG-autostart transient scope to a bounded systemd
+unit with the autostart entry masked.
+
+## Camera and microphone passthrough tests (2026-11-27)
+
+- `python3 tests/mbox-mic-browser.py FIREFOX` drives a headless Firefox page
+  that requests `getUserMedia({audio: true})`, analyses the stream RMS over 3 s
+  and lists `enumerateDevices()` audio inputs. Asserts the guest sees exactly
+  one input (host-side selection) and hears the host's default source.
+- `python3 tests/mbox-mic-synthetic.py FIXTURE` combines the synthetic host
+  Pulse server (null sink + virtual source + native protocol) with the
+  production audio bridge and a real guest desktop. Status: runs, guest
+  enumerates the host source and records audio; the browser-side RMS is still
+  ~0 (cubeb init fails in the headless guest) and the paplay feeder reports
+  `No such entity`, so the tone loop is not yet proven end-to-end.
+- `MBOX_CAMERA_NO_PREFS=1 MBOX_CAMERA_BRIDGE=1 MBOX_CAMERA_PRODUCTION=1
+  python3 tests/mbox-camera-synthetic.py FIXTURE` proves the shipped
+  `/etc/firefox/policies/policies.json` camera preference (the test no longer
+  writes the pref into `user.js`). The camera host bridge is demand-driven:
+  one reverse-bytes control channel (`0x01` capture, `0x00` release) on the
+  same vsock, sessions per consumer, watchdog with 20 s first-frame and 5 s
+  running grace, 5 consecutive zero-frame sessions stop the bridge, and any
+  other reverse byte is a protocol violation with a non-zero exit.

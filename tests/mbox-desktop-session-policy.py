@@ -159,7 +159,10 @@ assert 'MBOX_GPU_ACTIVE:-0}' in desktop_guest
 # compositor takes no dmabuf, so mesa's DRI3 probe fails and Firefox dies
 # before its first frame (see the Firefox evidence file).
 assert 'guest_renderer="${MBOX_GUEST_RENDERER:-pixman}"' in desktop_guest
-assert ('if [ "${MBOX_GPU_ACTIVE:-0}" != 1 ] || [ "$guest_renderer" = pixman ]; then\n'
-        '        export LIBGL_ALWAYS_SOFTWARE=1\n') in desktop_guest
-assert 'export MOZ_X11_EGL=0' in desktop_guest
+soft_gl = desktop_guest.index('if [ "${MBOX_GPU_ACTIVE:-0}" != 1 ] || [ "$guest_renderer" = pixman ]; then\n')
+block = desktop_guest[soft_gl:soft_gl + 800]
+assert 'export MBOX_SOFT_GL=1' in block and 'export LIBGL_ALWAYS_SOFTWARE=1' in block
+# Firefox WebGL needs EGL-on-X11 (MOZ_X11_EGL=1) in both the software and the
+# glamor branch; the old =0 made Firefox report context=null (no WebGL).
+assert 'export MOZ_X11_EGL=1' in desktop_guest
 print('PASS: exit codes/signals, pre-launch close, disabled output, bounded malformed/stalled IPC, stubborn app cleanup, wrapper wiring, renderer policy')

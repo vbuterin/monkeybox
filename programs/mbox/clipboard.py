@@ -1,5 +1,6 @@
 """Host-only explicit text transfer. No socket or clipboard API exposed to guests."""
 from contextlib import ExitStack
+import ctypes
 import fcntl
 import json
 import os
@@ -13,6 +14,11 @@ import uuid
 
 LIMIT = 1024 * 1024
 TTL = 300
+# A janitor wakes between sweeps and exits as soon as there is nothing left to
+# clean, with a hard lifetime cap so even a pathological filesystem cannot keep
+# one alive indefinitely. Exactly one janitor exists per user session.
+JANITOR_SWEEP_S = 10
+JANITOR_LIFETIME_S = 1800
 
 
 def _diag(msg):
@@ -21,6 +27,16 @@ def _diag(msg):
     # and waypipe events around them.
     if os.environ.get('MBOX_DIAGNOSTICS') == '1':
         print(f'mbox diag [clipboard] {msg}', file=sys.stderr, flush=True)
+
+
+def die_with_parent():
+    # Background helpers must never outlive their launcher: the expirer used to
+    # sleep for the whole TTL per copy, and a watcher spawned per bar/plugin
+    # reload accumulated across the day. SIGKILL leaves no escape hatch.
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl(1, signal.SIGKILL, 0, 0, 0)  # PR_SET_PDEATHSIG
+    if libc.getppid() == 1:  # parent died between fork and prctl
+        os._exit(0)
 
 
 class ClipboardFailure(RuntimeError):
@@ -88,6 +104,70 @@ def directory():
     if path.is_symlink() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
         raise RuntimeError('unsafe clipboard runtime directory')
     return path
+
+
+def spawn_janitor(path):
+    """Start the singleton janitor; an already-running one simply keeps working."""
+    subprocess.Popen(['@@PYTHON@@', __file__, 'janitor'],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def janitor(path):
+    """Singleton bounded cleaner for this session's clipboard artifacts.
+
+    Replaces the per-copy expirer: one interpreter total, not one sleeping per
+    copy for the whole TTL. Sweeps the expired transfer buffer, stale session
+    registrations (dead launchers, including pid reuse) and abandoned activity
+    temp files. Exits when nothing remains, so an idle session carries no
+    clipboard processes at all; the next operation respawns it.
+    """
+    os.umask(0o077)
+    with (path / 'janitor.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # a janitor is already on duty
+        deadline = time.monotonic() + JANITOR_LIFETIME_S
+        while time.monotonic() < deadline:
+            work = 0
+            buffer = path / 'buffer.json'
+            if buffer.exists():
+                try:
+                    if time.monotonic() >= json.loads(buffer.read_text())['expires']:
+                        buffer.unlink()
+                    else:
+                        work += 1
+                except (OSError, ValueError, KeyError):
+                    # Corrupt buffer: it can never expire on its own; remove it.
+                    buffer.unlink(missing_ok=True)
+            for registration in path.glob('session-*.json'):
+                pid = registration.stem.split('-')[1]
+                try:
+                    record = json.loads(registration.read_text())
+                    if start_time(int(pid)) == record['start']:
+                        work += 1  # live launcher; keep watching it
+                        continue
+                except (OSError, ValueError, KeyError, IndexError, RuntimeError):
+                    # An unreadable but fresh record is its writer's mid-write,
+                    # and a fresh record may name a launcher that just died;
+                    # only stale ones are provably abandoned.
+                    try:
+                        if time.monotonic() - registration.lstat().st_mtime < 60:
+                            work += 1
+                            continue
+                    except OSError:
+                        pass
+                registration.unlink(missing_ok=True)  # dead or reused pid
+            for temp in path.glob('activity-*'):
+                try:
+                    if time.monotonic() - temp.lstat().st_mtime > 60:
+                        temp.unlink()
+                except OSError:
+                    pass
+            if not work:
+                return
+            time.sleep(JANITOR_SWEEP_S)
 
 
 def start_time(pid):
@@ -268,7 +348,14 @@ def run(resources):
         record_activity(path, operation, int(duration) if duration.isdigit() else None)
         return
     if action == 'watch':
+        die_with_parent()
+        # The panel starts one of these per plugin instance. Bounding is by
+        # reader liveness, not trust in the plugin host's child reaping: a
+        # keepalive line every 30 s breaks (BrokenPipeError) as soon as the
+        # reader is gone, and PR_SET_PDEATHSIG covers the bar restarting. The
+        # panel ignores serial 0, so the keepalive is invisible to it.
         previous = None
+        heartbeat = 0
         while True:
             try:
                 event = json.loads((path / 'activity.json').read_text())
@@ -277,10 +364,24 @@ def run(resources):
             except (OSError, ValueError, KeyError):
                 current = (0, '')
             if current != previous:
-                print(json.dumps(dict(text='', icon='clipboard',
-                                      activity=current[1], serial=current[0])), flush=True)
+                line = json.dumps(dict(text='', icon='clipboard',
+                                       activity=current[1], serial=current[0]))
                 previous = current
+            elif heartbeat >= 200:  # ~30 s at 0.15 s per tick
+                line = json.dumps(dict(text='', icon='clipboard', activity='', serial=0))
+                heartbeat = 0
+            else:
+                heartbeat += 1
+                time.sleep(.15)
+                continue
+            try:
+                print(line, flush=True)
+            except BrokenPipeError:
+                return  # reader gone: bounded lifetime, never a leak
             time.sleep(.15)
+    if action == 'janitor':
+        janitor(path)
+        return
     if action == 'preview':
         # Explicit user click only. Never invoked by the background indicator.
         # Read the host clipboard and transfer buffer separately: bar focus is
@@ -311,13 +412,13 @@ def run(resources):
                       firmware=os.environ['MSB_LIBKRUNFW_PATH'], sway=os.environ.get('SWAYSOCK'))
         (path / f'session-{int(pid)}.json').write_text(json.dumps(record))
         _diag(f"registered session pid={pid} enabled={record['enabled']} sandbox={sandbox}")
+        # Registrations must be pruned when their launcher dies uncleanly.
+        spawn_janitor(path)
         return
     if action == 'unregister':
         (path / f'session-{int(sys.argv[2])}.json').unlink(missing_ok=True)
         _diag(f"unregistered session pid={sys.argv[2]}")
         return
-    if action == 'expire':
-        time.sleep(TTL)
     if action in ('copy', 'export', 'paste', 'import', 'clear', 'cut', 'write'):
         # Nested helpers (binding echoes, double triggers) must not interleave:
         # a second clear would destroy the first helper's copied text mid-poll.
@@ -336,10 +437,6 @@ def run(resources):
     with (path / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         buffer = path / 'buffer.json'
-        if action == 'expire':
-            if buffer.exists() and json.loads(buffer.read_text())['id'] == sys.argv[2]:
-                buffer.unlink()
-            return
         if action == 'clear':
             buffer.unlink(missing_ok=True)
             return
@@ -362,9 +459,9 @@ def run(resources):
             ident = uuid.uuid4().hex
             buffer.write_text(json.dumps(dict(id=ident, expires=time.monotonic()+TTL,
                                              text=data.decode('utf-8'))))
-            subprocess.Popen(['@@PYTHON@@', __file__, 'expire', ident],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+            # One bounded janitor owns expiry and stale-artifact cleanup; reads
+            # also expire lazily, so a failed spawn can never strand data.
+            spawn_janitor(path)
             if action == 'cut':
                 # Buffer is safely published first. Never delete following a
                 # failed copy/store, changed focus, or changed clipboard payload.

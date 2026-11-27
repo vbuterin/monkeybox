@@ -109,16 +109,36 @@ done
 [ -S "$XDG_RUNTIME_DIR/mbox-clipboard" ] || { echo 'mbox: clipboard compositor timed out' >&2; exit 1; }
 export WAYLAND_DISPLAY=mbox-clipboard
 # Xwayland is guest-local too; native GTK can see the LOCAL data-device manager.
-@@SATELLITE@@ :20 -glamor none -nolisten tcp &
+# The display number is derived from this session's pid instead of a fixed :20:
+# a fixed number collided with the socket a SIGKILLed box left in /tmp/.X11-unix
+# and broke the satellite for its whole lifetime. Locks owned by live processes
+# are skipped, stale ones are removed, so concurrent boxes never share a number.
+display=''
+candidate=$(( $$ % 7000 + 100 ))
+for ((i=0; i<50; i++)); do
+    lock="/tmp/.X11-unix/X$candidate-lock"
+    if [ -e "$lock" ]; then
+        owner=$(tr -dc '0-9' < "$lock" 2>/dev/null || true)
+        if [ -n "$owner" ] && [ -d "/proc/$owner" ]; then
+            candidate=$((candidate + 1))
+            continue
+        fi
+        rm -f -- "$lock" "/tmp/.X11-unix/X$candidate" 2>/dev/null || true
+    fi
+    display=$candidate
+    break
+done
+[ -n "$display" ] || { echo 'mbox: no free X display number' >&2; exit 1; }
+@@SATELLITE@@ ":$display" -glamor none -nolisten tcp &
 satellite=$!
 printf '%s\n' "$satellite" > "$MBOX_SATELLITE_PID_FILE"
-export DISPLAY=:20
+export DISPLAY=":$display"
 for ((i=0; i<3000; i++)); do
-    [ -S /tmp/.X11-unix/X20 ] && break
+    [ -S "/tmp/.X11-unix/X$display" ] && break
     kill -0 "$satellite" 2>/dev/null || { echo 'mbox: clipboard Xwayland failed' >&2; exit 1; }
     sleep .05
 done
-[ -S /tmp/.X11-unix/X20 ] || { echo 'mbox: clipboard Xwayland timed out' >&2; exit 1; }
+[ -S "/tmp/.X11-unix/X$display" ] || { echo 'mbox: clipboard Xwayland timed out' >&2; exit 1; }
 @@XIM@@ "$MBOX_XIM_SOCKET" &
 xim=$!
 for ((i=0; i<200; i++)); do

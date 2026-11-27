@@ -73,6 +73,7 @@
       # xattr metadata tests require a host filesystem supporting user xattrs;
       # Nix build sandboxes may not provide that. Run them explicitly on host.
       python3 tests/mbox-clipboard.py
+      python3 tests/mbox-clipboard-janitor.py
       python3 tests/mbox-clipboard-preview.py
       python3 tests/mbox-sway-focus.py
       touch $out
