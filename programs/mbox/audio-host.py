@@ -140,11 +140,13 @@ def main():
                               '--log-target=stderr',
                               '-n', '-F', str(config)], env=env, start_new_session=True)
     def stop(signum, frame):
+        print(f'[mbox-audio] received signal {signum}', file=sys.stderr, flush=True)
         raise SystemExit(128 + signum)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
         wait_ready(child, pactl, env, runtime, playback == '1', microphone == '1')
+        print('[mbox-audio] ready; supervising', file=sys.stderr, flush=True)
         return child.wait()
     finally:
         (runtime / 'ready').unlink(missing_ok=True)

@@ -43,8 +43,7 @@ user_pref("browser.startup.homepage_override.mstone","ignore");
             # By default force the portal path via user.js. With
             # MBOX_CAMERA_NO_PREFS=1 the test instead exercises the shipped
             # /etc/firefox/policies/policies.json from the base image.
-            prefs='user_pref("media.webrtc.camera.allow-pipewire",true);
-'+prefs
+            prefs='user_pref("media.webrtc.camera.allow-pipewire",true);\n'+prefs
         (profile/'user.js').write_text(prefs)
         env=dict(os.environ,HOME=tmp,TMPDIR='/dev/shm',XDG_CACHE_HOME=tmp+'/cache')
         with open('production-browser.log','w') as log:

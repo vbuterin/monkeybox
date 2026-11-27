@@ -19,12 +19,23 @@ import wave as wavemod
 
 def parec_peak(parec, seconds=2.0):
     """Measure the guest microphone directly (cubeb-free relay proof)."""
-    p=subprocess.Popen([parec,'--server='+os.environ['PULSE_SERVER'],'--raw',
-                        '--format=s16le','--rate=48000','--channels=1','-'],
-                       stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-    time.sleep(seconds)
-    p.terminate()
-    data=p.stdout.read(); err=p.stderr.read(); p.wait()
+    # Stream to a file: reading a PIPE only after terminate() loses data
+    # (the child blocks on a full pipe and the flush races the kill).
+    with tempfile.TemporaryDirectory(dir='/dev/shm',prefix='parec-peak-') as td:
+        raw = Path(td)/'peak.raw'
+        p=subprocess.Popen([parec,'--server='+os.environ['PULSE_SERVER'],'--raw',
+                            '--format=s16le','--rate=48000','--channels=1',str(raw)],
+                           stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+        deadline = time.monotonic() + seconds
+        nbytes = 0
+        while time.monotonic() < deadline:
+            time.sleep(0.5)
+            nbytes = raw.stat().st_size if raw.exists() else 0
+            if nbytes >= 48000*2*seconds:  # full window captured
+                break
+        p.terminate()
+        err=p.stderr.read(); p.wait()
+        data = raw.read_bytes() if raw.exists() else b''
     a=array.array('h'); a.frombytes(data[:len(data)//2*2])
     return ((max((abs(s) for s in a), default=0))/32768.0, len(data),
             p.returncode, err.decode(errors='replace')[:300], os.environ.get('PULSE_SERVER',''))
@@ -47,7 +58,7 @@ PAGE_TAIL='''</script>
 try{
  const pre=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');
  r.steps.push('enum:'+pre.length);
- const s=await Promise.race([navigator.mediaDevices.getUserMedia({audio:true}),
+ const s=await Promise.race([navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}),
   new Promise((_,j)=>setTimeout(()=>j(new Error('gum-timeout')),20000))]);
  r.steps.push('gum');
  // WebAudio graphs stay suspended in headless Firefox (no user activation),
@@ -56,7 +67,9 @@ try{
  rec.ondataavailable=e=>chunks.push(e.data);
  const stopped=new Promise(ok=>rec.onstop=ok);
  rec.start();
- await new Promise(ok=>setTimeout(ok,2500));
+ // Firefox's capture graph (cubeb → opus) has a cold-start delay; a short
+ // window records only silence even with a live source.
+ await new Promise(ok=>setTimeout(ok,7000));
  rec.stop(); await stopped;
  r.steps.push('recorded:'+chunks.reduce((n,c)=>n+c.size,0));
  const ab=await new Blob(chunks).arrayBuffer();
@@ -68,6 +81,14 @@ try{
   for(let i=0;i<d.length;i++){sum+=d[i]*d[i];n++;}
  }
  r.rms=Math.sqrt(sum/Math.max(1,n));
+ // Track-level probe: is the MediaStream itself silent, or only the recorder?
+ const actx2=new AudioContext();
+ const src=actx2.createMediaStreamSource(s);
+ await Promise.race([actx2.resume().catch(()=>{}), new Promise(ok=>setTimeout(ok,600))]);
+ const an=actx2.createAnalyser(); an.fftSize=2048; src.connect(an);
+ const buf=new Float32Array(an.fftSize);
+ let pk=0; for(let i=0;i<40;i++){an.getFloatTimeDomainData(buf);for(const v of buf)pk=Math.max(pk,Math.abs(v));await new Promise(ok=>setTimeout(ok,50));}
+ r.trackPeak=pk; r.trackMuted=s.getAudioTracks()[0].muted; r.trackReady=s.getAudioTracks()[0].readyState; r.ctx2=actx2.state;
  // Output path: an element plays toward the guest output; the harness
  // observes whether the host synthetic sink ever receives it.
  try{
@@ -76,7 +97,8 @@ try{
  }catch(e){r.steps.push('play-blocked:'+e.name);}
  const post=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');
  r.ok=true; r.ctxFinal=actx.state;
- r.inputsBefore=pre.length; r.inputsAfter=post.length;
+ const realInputs=l=>l.filter(x=>!/^Monitor Source of/.test(x));
+ r.inputsBefore=pre.length; r.inputsAfter=post.length; r.realInputsAfter=realInputs(post.map(d=>d.label)).length;
  r.labels=post.map(d=>d.label); r.label=s.getAudioTracks()[0].label;
 }catch(e){r.error=String(e&&e.message||e.name);}
 fetch('/result',{method:'POST',body:JSON.stringify(r)});})();</script>'''
@@ -111,6 +133,7 @@ async def main():
         profile=Path(tmp)
         (profile/'user.js').write_text('''user_pref("media.navigator.permission.disabled",true);
 user_pref("media.autoplay.default",0);
+user_pref("media.autoplay.block-webaudio",false);
 user_pref("gfx.bundled-fonts.activate",0);
 user_pref("browser.aboutwelcome.enabled",false);
 user_pref("browser.startup.homepage_override.mstone","ignore");
@@ -135,7 +158,7 @@ user_pref("browser.startup.homepage_override.mstone","ignore");
     # too, and the guest must see exactly one input device.
     assert data['parecPeak']>0.01, data
     assert data['rms']>0.01, data
-    assert data['inputsAfter']==1, data
+    assert data['realInputsAfter']==1, data  # one host device; the sink monitor is guest-local
     print('PASS: guest microphone carries the host-side selected source; one input device')
 
 asyncio.run(main())

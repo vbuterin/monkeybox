@@ -328,15 +328,22 @@ unit with the autostart entry masked.
 ## Camera and microphone passthrough tests (2026-11-27)
 
 - `python3 tests/mbox-mic-browser.py FIREFOX` drives a headless Firefox page
-  that requests `getUserMedia({audio: true})`, analyses the stream RMS over 3 s
-  and lists `enumerateDevices()` audio inputs. Asserts the guest sees exactly
-  one input (host-side selection) and hears the host's default source.
+  that requests `getUserMedia({audio: ...})` with the processing constraints
+  disabled, records a 7 s MediaRecorder clip (Firefox's capture graph has a
+  cold-start delay; shorter windows record silence), probes the track with a
+  ScriptProcessor analyser and lists `enumerateDevices()` audio inputs. Asserts
+  the guest sees exactly one non-monitor input (host-side selection; the private
+  server's own sink monitor is guest-local) and hears the host's default source.
+  The plain-pulse relay proof (`parecPeak`) captures to a file: reading a pipe
+  only after terminate loses the data.
 - `python3 tests/mbox-mic-synthetic.py FIXTURE` combines the synthetic host
   Pulse server (null sink + virtual source + native protocol) with the
-  production audio bridge and a real guest desktop. Status: runs, guest
-  enumerates the host source and records audio; the browser-side RMS is still
-  ~0 (cubeb init fails in the headless guest) and the paplay feeder reports
-  `No such entity`, so the tone loop is not yet proven end-to-end.
+  production audio bridge and a real guest. It runs with `--audio --microphone`
+  because Firefox's content-process audio graph is clocked by the output
+  stream: with a mic-only server (no sink) the graph stays suspended and every
+  browser-side measurement reads silence. Status: green — guest enumerates one
+  host input, plain-pulse relay capture and Firefox's MediaRecorder both carry
+  the tone, and the guest speaker loop reaches the host sink.
 - `MBOX_CAMERA_NO_PREFS=1 MBOX_CAMERA_BRIDGE=1 MBOX_CAMERA_PRODUCTION=1
   python3 tests/mbox-camera-synthetic.py FIXTURE` proves the shipped
   `/etc/firefox/policies/policies.json` camera preference (the test no longer

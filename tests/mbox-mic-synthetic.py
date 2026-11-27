@@ -173,7 +173,7 @@ with tempfile.TemporaryDirectory(prefix='mbox-mic-synthetic-') as tmp:
     tone = threading.Thread(target=feed_tone, args=(player,wav,hostenv,endpoint,stop)); tone.start()
     try:
         result = subprocess.run([wrapper,str(root/'project'),'--memory','4G','--network','blocked',
-                                 '--microphone','--',python,'mic-browser.py',firefox,parec,paplay],
+                                 '--audio','--microphone','--',python,'mic-browser.py',firefox,parec,paplay],
                                 env=dict(env, PULSE_SERVER=endpoint),
                                 stdin=subprocess.DEVNULL,capture_output=True,timeout=600)
     finally:
