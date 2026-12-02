@@ -119,11 +119,52 @@ class Management(unittest.TestCase):
                 patch.object(m, 'bounded_command', side_effect=ipc), \
                 patch.object(m, 'border_targets', return_value={7}), \
                 patch.object(m.signal, 'signal'), \
-                patch.object(m.time, 'sleep', side_effect=KeyboardInterrupt):
+                patch.object(m.subprocess, 'Popen', side_effect=KeyboardInterrupt):
             m.watch_borders('/fake/swaymsg')
         commands = [c[-1] for c in calls if c[-1] != 'get_tree']
         self.assertEqual(commands, ['[con_id=7] border monkeybox on',
                                     '[con_id=9] border monkeybox off',
+                                    '[con_id=7] border monkeybox off'])
+        self.assertTrue(all(c[:3] == ['/fake/swaymsg', '-s', '/private/test-socket'] for c in calls))
+
+    def test_border_service_reconciles_on_events_without_polling(self):
+        # Event-driven service: the compositor leaks a tree-JSON-sized
+        # allocation per get_tree reply, so reads only follow window and
+        # workspace events (plus the slow safety net), never a poll loop.
+        key = self.register()
+        trees = iter([
+            {'id': 0, 'nodes': [{'id': 7, 'pid': 20, 'mbox_outline': False}]},
+            {'id': 0, 'nodes': [{'id': 7, 'pid': 20, 'mbox_outline': True}]},
+        ])
+        calls = []
+
+        def ipc(argv, env, **kwargs):
+            calls.append(argv)
+            if argv[-2:] == ['-t', 'get_tree']:
+                return json.dumps(next(trees)).encode()
+            return b'[{"success":true}]'
+
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, b'{"change":"focus","container":{"id":7}}\n')
+        os.close(write_fd)  # EOF after one event: the subscription ends
+        class FakeEvents:
+            stdout = os.fdopen(read_fd, 'rb')
+
+            def kill(self):
+                pass
+
+        with patch.dict(os.environ, SWAYSOCK='/private/test-socket'), \
+                patch.object(m, 'bounded_command', side_effect=ipc), \
+                patch.object(m, 'border_targets', return_value={7}), \
+                patch.object(m.signal, 'signal'), \
+                patch.object(m.subprocess, 'Popen', return_value=FakeEvents()):
+            with self.assertRaises(RuntimeError):
+                m.watch_borders('/fake/swaymsg')
+        FakeEvents.stdout.close()
+        commands = [c[-1] for c in calls if c[-1] != 'get_tree']
+        # Initial reconcile enables the target; the event burst reconciles
+        # again (already active, no toggle); termination cleans up.
+        self.assertEqual(commands, ['[con_id=7] border monkeybox on',
                                     '[con_id=7] border monkeybox off'])
         self.assertTrue(all(c[:3] == ['/fake/swaymsg', '-s', '/private/test-socket'] for c in calls))
 

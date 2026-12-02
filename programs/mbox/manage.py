@@ -681,48 +681,85 @@ def watch_borders(swaymsg):
     def stopped(signum, frame):
         raise KeyboardInterrupt
 
-    signal.signal(signal.SIGTERM, stopped)
-    try:
-        while True:
-            nodes = list(walk(ipc('-t', 'get_tree')))
-            records = []
-            for path in directory().glob('*.json'):
-                if re.fullmatch(ID_PATTERN, path.stem):
+    def reconcile():
+        nonlocal active
+        nodes = list(walk(ipc('-t', 'get_tree')))
+        records = []
+        for path in directory().glob('*.json'):
+            if re.fullmatch(ID_PATTERN, path.stem):
+                try:
+                    records.append(load(path.stem))
+                except (OSError, RuntimeError, ValueError, KeyError):
+                    # Self-cleaning registry: a SIGKILLed launcher leaves
+                    # its record behind, and stale files are skipped but
+                    # never pruned, so the registry only ever grew. Prune
+                    # the provably dead ones here; unreadable records are
+                    # left alone because their writer may be mid-create.
                     try:
-                        records.append(load(path.stem))
-                    except (OSError, RuntimeError, ValueError, KeyError):
-                        # Self-cleaning registry: a SIGKILLed launcher leaves
-                        # its record behind, and stale files are skipped but
-                        # never pruned, so the registry only ever grew. Prune
-                        # the provably dead ones here; unreadable records are
-                        # left alone because their writer may be mid-create.
-                        try:
-                            record = read_record(path.stem)
-                            if f'{record["pid"]}-{record["start"]}' != path.stem:
-                                path.unlink(missing_ok=True)
-                                continue
-                            live(record)
-                        except RuntimeError:
+                        record = read_record(path.stem)
+                        if f'{record["pid"]}-{record["start"]}' != path.stem:
                             path.unlink(missing_ok=True)
-                        except (OSError, ValueError, KeyError):
-                            pass
-            desired = border_targets(nodes, records, socket_path)
-            # Read back compositor state: also recovers after service restarts.
-            if desired and any('mbox_outline' not in n for n in nodes if n['id'] in desired):
-                raise RuntimeError('Sway lacks the Monkeybox outline patch; restart the updated compositor')
-            active = {n['id'] for n in nodes if n.get('mbox_outline', False)}
-            for enabled, ids in ((True, desired - active), (False, active - desired)):
-                for ident in ids:
-                    reply = ipc(f'[con_id={int(ident)}] border monkeybox {"on" if enabled else "off"}')
-                    if not all(item.get('success') for item in reply):
-                        # Closing between GET_TREE and the command is normal.
-                        if any(n['id'] == ident for n in walk(ipc('-t', 'get_tree'))):
-                            raise RuntimeError('Sway rejected the Monkeybox outline command')
-            active = desired
-            time.sleep(0.75)
+                            continue
+                        live(record)
+                    except RuntimeError:
+                        path.unlink(missing_ok=True)
+                    except (OSError, ValueError, KeyError):
+                        pass
+        desired = border_targets(nodes, records, socket_path)
+        # Read back compositor state: also recovers after service restarts.
+        if desired and any('mbox_outline' not in n for n in nodes if n['id'] in desired):
+            raise RuntimeError('Sway lacks the Monkeybox outline patch; restart the updated compositor')
+        active = {n['id'] for n in nodes if n.get('mbox_outline', False)}
+        for enabled, ids in ((True, desired - active), (False, active - desired)):
+            for ident in ids:
+                reply = ipc(f'[con_id={int(ident)}] border monkeybox {"on" if enabled else "off"}')
+                if not all(item.get('success') for item in reply):
+                    # Closing between GET_TREE and the command is normal.
+                    if any(n['id'] == ident for n in walk(ipc('-t', 'get_tree'))):
+                        raise RuntimeError('Sway rejected the Monkeybox outline command')
+        active = desired
+
+    signal.signal(signal.SIGTERM, stopped)
+    events = None
+    try:
+        reconcile()
+        # Event-driven, not polled: this sway leaks a tree-JSON-sized
+        # allocation per IPC get_tree reply (tens of GB over days at the
+        # old 0.75 s poll — one full serialization per poll). Subscribe to
+        # window/workspace events instead, reconcile once per burst, and
+        # keep only a slow safety net for missed events.
+        events = subprocess.Popen(
+            [swaymsg, '-s', socket_path, '-m', '-t', 'subscribe',
+             '["window","workspace"]'],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, env=dict(os.environ),
+            start_new_session=True)
+        with selectors.DefaultSelector() as sel:
+            sel.register(events.stdout, selectors.EVENT_READ)
+            last = time.monotonic()
+            pending = False
+            while True:
+                ready = sel.select(0.3 if pending else 300.0)
+                if ready:
+                    line = events.stdout.readline()
+                    if not line:
+                        # Subscription closed (compositor exit); Restart=on-failure
+                        # re-anchors after sway comes back.
+                        raise RuntimeError('sway event subscription ended')
+                    pending = True
+                    continue
+                if pending:
+                    reconcile()
+                    pending = False
+                    last = time.monotonic()
+                elif time.monotonic() - last >= 300.0:
+                    reconcile()  # missed-event safety net
+                    last = time.monotonic()
     except KeyboardInterrupt:
         pass
     finally:
+        if events is not None:
+            events.kill()
         for ident in active:
             try:
                 ipc(f'[con_id={int(ident)}] border monkeybox off')
