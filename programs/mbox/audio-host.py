@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 
+RESTART_WAIT = 2.0
+
 
 def quote(value):
     # Pulse's startup/module argument parser uses double quotes and backslashes.
@@ -117,6 +119,11 @@ def main():
     env.pop('PULSE_CLIENTCONFIG', None)
     env['PULSE_SERVER'] = server
     source = None
+    # The tunnel pins one host source; a source that disappears (unplug,
+    # session policy) leaves the tunnel silently dead while the bridge still
+    # reports ready. Track the host default so the tunnel can be re-pointed
+    # when the private server restarts after it moved.
+    last_default = None
     if microphone == '1':
         source = subprocess.check_output([pactl, 'get-default-source'], env=env, text=True, timeout=5).strip()
         sources = json.loads(subprocess.check_output([pactl, '--format=json', 'list', 'sources'],
@@ -124,6 +131,9 @@ def main():
         selected = next((s for s in sources if s['name'] == source), None)
         if not is_non_monitor(selected):
             raise ValueError('default source is a monitor or lacks monitor metadata; select a microphone on the host')
+        last_default = source
+
+    runtime.mkdir(mode=0o700, exist_ok=True)
     config = runtime / 'default.pa'
     config.write_text(configuration(server, playback == '1', microphone == '1', runtime, source))
     daemon_config = runtime / 'daemon.conf'
@@ -135,23 +145,20 @@ def main():
     env['PULSE_STATE_PATH'] = str(runtime / 'state')
     # Never compete for org.pulseaudio.Server on the user's session bus, or
     # let a daemon without DBUS_SESSION_BUS_ADDRESS auto-discover that bus.
-    child = subprocess.Popen([dbus_run_session, '--config-file=' + str(bus_configuration(runtime)), '--', pulse, '--daemonize=no', '--use-pid-file=no', '--exit-idle-time=-1',
-                              '--disallow-exit=yes', '--disallow-module-loading=yes',
-                              '--log-target=stderr',
-                              '-n', '-F', str(config)], env=env, start_new_session=True)
+    child_args = [dbus_run_session, '--config-file=' + str(bus_configuration(runtime)), '--', pulse, '--daemonize=no', '--use-pid-file=no', '--exit-idle-time=-1',
+                  '--disallow-exit=yes', '--disallow-module-loading=yes',
+                  '--log-target=stderr',
+                  '-n', '-F', str(config)]
+    child = subprocess.Popen(child_args, env=env, start_new_session=True)
+
     def stop(signum, frame):
         print(f'[mbox-audio] received signal {signum}', file=sys.stderr, flush=True)
         raise SystemExit(128 + signum)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    try:
-        wait_ready(child, pactl, env, runtime, playback == '1', microphone == '1')
-        print('[mbox-audio] ready; supervising', file=sys.stderr, flush=True)
-        return child.wait()
-    finally:
-        (runtime / 'ready').unlink(missing_ok=True)
+
+    def kill_child():
         # dbus-run-session and Pulse belong to this invocation's process group.
-        # Stop both even when the session wrapper exited first.
         try:
             os.killpg(child.pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -165,6 +172,59 @@ def main():
         except ProcessLookupError:
             pass
         child.wait()
+
+    def query_host_default():
+        name = subprocess.check_output([pactl, 'get-default-source'], env=env, text=True, timeout=5).strip()
+        sources = json.loads(subprocess.check_output([pactl, '--format=json', 'list', 'sources'],
+                                                     env=env, text=True, timeout=5))
+        selected = next((s for s in sources if s['name'] == name), None)
+        return name if is_non_monitor(selected) else None
+
+    retunnelled = False
+
+    def restart():
+        nonlocal child
+        (runtime / 'ready').unlink(missing_ok=True)
+        kill_child()
+        child = subprocess.Popen(child_args, env=env, start_new_session=True)
+
+    try:
+        wait_ready(child, pactl, env, runtime, playback == '1', microphone == '1')
+        print('[mbox-audio] ready; supervising', file=sys.stderr, flush=True)
+        while True:
+            code = child.wait()
+            if code == 0 or retunnelled:
+                return code
+            # The private server died with a microphone tunnel pinned: check
+            # whether the host default changed; if so, re-point the tunnel and
+            # restart once (guest streams reconnect on their side).
+            try:
+                current = query_host_default()
+            except (subprocess.SubprocessError, subprocess.CalledProcessError,
+                    json.JSONDecodeError) as error:
+                print(f'[mbox-audio] host source query failed ({error})', file=sys.stderr, flush=True)
+                return code
+            if current is None:
+                print('[mbox-audio] host default is not a usable microphone; keeping current tunnel',
+                      file=sys.stderr, flush=True)
+                return code
+            if current == last_default:
+                return code
+            print(f'[mbox-audio] host default moved to {current}; re-tunnelling',
+                  file=sys.stderr, flush=True)
+            last_default = current
+            config.write_text(configuration(server, playback == '1', True, runtime, current))
+            retunnelled = True
+            restart()
+            try:
+                wait_ready(child, pactl, env, runtime, playback == '1', microphone == '1')
+                print('[mbox-audio] re-tunnelled; supervising', file=sys.stderr, flush=True)
+            except RuntimeError as error:
+                print(f'[mbox-audio] re-tunnel failed: {error}', file=sys.stderr, flush=True)
+                return code
+    finally:
+        (runtime / 'ready').unlink(missing_ok=True)
+        kill_child()
 
 
 if __name__ == '__main__':

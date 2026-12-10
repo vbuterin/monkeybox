@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -253,7 +254,67 @@ with tempfile.TemporaryDirectory(prefix='mbox-audio-test-') as temp:
                              '1', '0', str(runtime)], env)
         assert bridge.wait(timeout=12) != 0
         assert not (runtime / 'ready').exists()
-        print('PASS: real private Pulse playback moves both ways; capture cannot move to monitor; directions/defaults/readiness; guest module loading/exit denied; unreachable upstream fails closed')
+        # A tunnel pinned to the old default must be re-pointed when the host
+        # default moves and the private server restarts (e.g. a microphone
+        # that disappears leaves the tunnel silently dead while still "ready").
+        result = ctl(server, 'load-module', 'module-null-source', 'source_name=fixture_mic2', check=False)
+        if result.returncode != 0:
+            # Dynamic module loading can be denied; skip the re-tunnel case.
+            print('SKIP: cannot load fixture_mic2 on the synthetic host')
+        else:
+            runtime = temp / 'retunnel'
+            runtime.mkdir(mode=0o700)
+            bridge, log = start([sys.executable, str(root / 'programs/mbox/audio-host.py'),
+                                 pulse, pactl, dbus_run_session, server, '0', '1', str(runtime)], env)
+            ready(runtime / 'ready', bridge, log)
+            endpoint = 'unix:' + str(runtime / 'pulse')
+            sources = json.loads(ctl(endpoint, '--format=json', 'list', 'sources').stdout)
+            assert {s['name'] for s in sources} == {'mbox_microphone'}, sources
+            # Move the host default and make the private server die, as a crash
+            # or device policy change would; the supervisor must notice the moved
+            # default, rewrite default.pa and come back ready on the new source.
+            ctl(server, 'set-default-source', 'fixture_mic2')
+            # Crash the private server the way a device fault would. The
+            # bridge supervises it, so the crash must reach the daemon, not
+            # the supervisor: find the bridge's direct child (dbus-run-session,
+            # which owns the daemon's process group) and SIGKILL the daemon.
+            # bridge -> dbus-run-session -> {dbus-daemon, pulseaudio}; kill
+            # the daemon, not the session wrapper or the bus (both would
+            # take down the wrapper and end supervision).
+            def children(pid):
+                return [int(x) for x in subprocess.run(
+                    ['ps', '-o', 'pid=', '--ppid', str(pid)],
+                    env=env, capture_output=True, text=True).stdout.split()]
+            daemon_pid = None
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                dbus_pid = children(bridge.pid)
+                daemon_pid = [p for d in dbus_pid for p in children(d)
+                              if (Path('/proc') / str(p) / 'exe').resolve().name.startswith('pulseaudio')]
+                if daemon_pid:
+                    break
+                time.sleep(.02)
+            assert daemon_pid, 'daemon process not found under bridge child'
+            os.kill(daemon_pid[0], signal.SIGKILL)
+            (runtime / 'ready').unlink()
+            for _ in range(300):
+                if (runtime / 'ready').exists() and bridge.poll() is None:
+                    break
+                if bridge.poll() is not None:
+                    break
+                time.sleep(.02)
+            log.seek(0)
+            messages = log.read().decode()
+            assert (runtime / 'ready').exists() and bridge.poll() is None, messages
+            assert 're-tunnelling' in messages, messages
+            pa = (runtime / 'default.pa').read_text()
+            assert 'source="fixture_mic2"' in pa and 'source="fixture_mic"' not in pa, pa
+            sources = json.loads(ctl(endpoint, '--format=json', 'list', 'sources').stdout)
+            assert {s['name'] for s in sources} == {'mbox_microphone'}, sources
+            assert ctl(endpoint, 'get-default-source').stdout.strip() == 'mbox_microphone'
+            bridge.terminate()
+            bridge.wait(timeout=5)
+        print('PASS: real private Pulse playback moves both ways; capture cannot move to monitor; directions/defaults/readiness; guest module loading/exit denied; unreachable upstream fails closed; moved host default re-tunnels')
     finally:
         for proc, log in reversed(processes):
             if proc.poll() is None:
