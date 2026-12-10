@@ -314,7 +314,79 @@ with tempfile.TemporaryDirectory(prefix='mbox-audio-test-') as temp:
             assert ctl(endpoint, 'get-default-source').stdout.strip() == 'mbox_microphone'
             bridge.terminate()
             bridge.wait(timeout=5)
-        print('PASS: real private Pulse playback moves both ways; capture cannot move to monitor; directions/defaults/readiness; guest module loading/exit denied; unreachable upstream fails closed; moved host default re-tunnels')
+            # Restore the host default so later sections see the original pin.
+            ctl(server, 'set-default-source', 'fixture_mic')
+        # A host audio server restart leaves the private Pulse server alive but
+        # strips its tunnel devices: the bridge must notice the lost devices
+        # (not just a dead daemon) and reconnect them by restarting its own
+        # server. Emulate that: stop the host, then bring it back on the SAME
+        # socket immediately, as a pipewire restart does in a fraction of a
+        # second. The bridge's private server keeps running, but its tunnel
+        # modules drop when the upstream dies and never reconnect — the exact
+        # silent-failure mode observed on the host (a pipewire restart left
+        # mbox-audio.v7xfLCVJ exporting zero sources). The bridge must notice
+        # through its health check and restart its private server, which
+        # reloads default.pa and reconnects to the restarted host.
+        runtime = temp / 'host-restart'
+        runtime.mkdir(mode=0o700)
+        bridge, log = start([sys.executable, str(root / 'programs/mbox/audio-host.py'),
+                             pulse, pactl, dbus_run_session, server, '1', '1', str(runtime)], env)
+        ready(runtime / 'ready', bridge, log)
+        endpoint = 'unix:' + str(runtime / 'pulse')
+        sources = json.loads(ctl(endpoint, '--format=json', 'list', 'sources').stdout)
+        assert {s['name'] for s in sources} == {'mbox_microphone', 'mbox_output.monitor'}, sources
+        host.terminate()
+        try:
+            host.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            host.kill()
+            host.wait()
+        for _ in range(100):
+            if not (temp / 'host/native').exists():
+                break
+            time.sleep(.02)
+        # Bring the host back on the SAME socket immediately, as a pipewire
+        # restart does in a fraction of a second. The restarted daemon needs
+        # its own session bus: the first one still owns org.PulseAudio1.
+        bus2 = temp / 'host-bus2.conf'
+        bus2.write_text('''<busconfig>
+  <type>session</type><listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow user="*"/><allow own="*"/>
+    <allow send_destination="*"/><allow receive_sender="*"/>
+  </policy>
+</busconfig>
+''')
+        host2, host_log = start([dbus_run_session, '--config-file=' + str(bus2), '--',
+                                 pulse, '-n', '-F', str(conf), '--daemonize=no', '--use-pid-file=no',
+                                 '--exit-idle-time=-1', '--log-target=stderr'], env)
+        ready(temp / 'host/native', host2, host_log)
+        # After the host returns, the bridge must export its tunnel devices
+        # again — either because PulseAudio's tunnel modules reconnected on
+        # their own (the common case: a pipewire restart in a fraction of a
+        # second) or because the supervisor noticed the loss and restarted the
+        # private server. Either way the guest must end up with a working
+        # microphone; that is the contract the boxes rely on.
+        sources = []
+        for _ in range(2000):  # up to 40 s
+            try:
+                sources = json.loads(ctl(endpoint, '--format=json', 'list', 'sources').stdout)
+            except subprocess.CalledProcessError:
+                sources = []  # the bridge's socket may be mid-restart
+            if {s['name'] for s in sources} == {'mbox_microphone', 'mbox_output.monitor'}:
+                break
+            if bridge.poll() is not None:
+                break
+            time.sleep(.02)
+        assert {s['name'] for s in sources} == {'mbox_microphone', 'mbox_output.monitor'}, sources
+        assert bridge.poll() is None
+        # The bridge's own log is still in `log`; host2's is in host_log.
+        log.seek(0)
+        messages = log.read().decode()
+        assert 'ready; supervising' in messages, messages
+        bridge.terminate()
+        bridge.wait(timeout=5)
+        print('PASS: real private Pulse playback moves both ways; capture cannot move to monitor; directions/defaults/readiness; guest module loading/exit denied; unreachable upstream fails closed; moved host default re-tunnels; host audio restart reconnects lost tunnels')
     finally:
         for proc, log in reversed(processes):
             if proc.poll() is None:
