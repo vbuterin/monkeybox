@@ -59,6 +59,32 @@ ALSA
     done
     [ -S "$runtime/pulse" ] || { echo 'mbox: audio relay timed out' >&2; exit 1; }
 fi
+
+# Firefox reads profile prefs (user.js) when a profile opens, but the system
+# policy file is applied too late for startup-cached pref reads such as
+# media.webrtc.camera.allow-pipewire (measured: with only the policy in
+# /etc/firefox/policies the browser enumerates cameras through V4L2, finds no
+# /dev/video* in the microVM and rejects getUserMedia before the camera portal
+# is ever consulted; a user.js with the same pref fixes it).  Seed the pref
+# into every Firefox profile that lacks it.  A pref the user has set explicitly
+# (present in prefs.js) is respected and left alone.  Profiles that do not exist
+# yet are created by Firefox during the first launch and get seeded on the next.
+seed_firefox_profile_prefs() {
+    local cfg="${HOME:-/root}/.config/mozilla/firefox" d name
+    [ -d "$cfg" ] || return 0
+    for d in "$cfg"/*/; do
+        d="${d%/}"
+        name="$(basename "$d")"
+        case "$name" in "Crash Reports"|"Pending Pings"|"Profile Groups") continue ;;
+        esac
+        [ -f "$d/user.js" ] && continue
+        grep -qs 'media.webrtc.camera.allow-pipewire' "$d/prefs.js" && continue
+        printf 'user_pref("media.webrtc.camera.allow-pipewire", true);\n' > "$d/user.js" \
+            || echo 'mbox: could not seed firefox profile prefs' >&2
+    done
+}
+seed_firefox_profile_prefs
+
 if [ "$wayland" = 1 ]; then
     # What GL stack the guest apps may use is decided by the nested compositor,
     # not by whether a virtio render node exists. A GPU session whose compositor
