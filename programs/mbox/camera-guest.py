@@ -82,6 +82,10 @@ class Portal:
 
     def handle(self, msg):
         if msg.message_type != MessageType.METHOD_CALL: return
+        # One stderr line per request: the box's stderr reaches the user's
+        # terminal, so this is the portal's only observable trace.
+        print(f'mbox: portal {msg.member or msg.interface} sig={msg.signature!r} '
+              f'sender={msg.sender}', file=sys.stderr, flush=True)
         if msg.path == '/org/freedesktop/portal/desktop' and msg.interface == 'org.freedesktop.portal.Camera':
             if not self.camera_available:
                 return Message.new_error(msg,'org.freedesktop.portal.Error.NotAvailable','Camera stream ended; relaunch to grant capture again')
@@ -107,6 +111,7 @@ class Portal:
                     await self.bus.send(Message(path=path,interface='org.freedesktop.portal.Request',member='Response',
                         message_type=MessageType.SIGNAL,signature='(ua{sv})',body=[[0,{}]],destination=msg.sender))
                 self.loop.create_task(respond())
+                print(f'mbox: portal Response -> {path}', file=sys.stderr, flush=True)
                 return Message.new_method_return(msg,'o',[path])
             if msg.member == 'OpenPipeWireRemote' and msg.signature in OPTIONS_SIGNATURES and msg.sender in self.granted:
                 # Send only a guest-local remote FD. Await send completion before
@@ -121,6 +126,7 @@ class Portal:
                         # libwebrtc reads it from there, not from a Response
                         # signal (which it unsubscribed before this call).
                         await self.bus.send(Message.new_method_return(msg,'h',[0],unix_fds=[remote.fileno()]))
+                        print('mbox: portal pipewire remote fd handed off', file=sys.stderr, flush=True)
                 asyncio.create_task(send_remote())
                 return True
         if (msg.interface == 'org.freedesktop.DBus.Introspectable'
@@ -134,6 +140,8 @@ class Portal:
                 return Message.new_method_return(msg,'v',[props[msg.body[1]]])
         if msg.interface == 'org.freedesktop.portal.Request' and msg.member=='Close':
             return Message.new_method_return(msg)
+        print(f'mbox: portal UNHANDLED {msg.member} iface={msg.interface} sig={msg.signature!r}',
+              file=sys.stderr, flush=True)
         return Message.new_error(msg,'org.freedesktop.DBus.Error.UnknownMethod','Camera-only guest portal')
 
 async def main():
