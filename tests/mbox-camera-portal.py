@@ -101,10 +101,12 @@ class PortalWireTests(unittest.TestCase):
         self.assertEqual(sig.path, reply.body[0])
         self.assertEqual(sig.interface, 'org.freedesktop.portal.Request')
         self.assertEqual(sig.member, 'Response')
-        # Struct-wrapped dialect: GDBus hands handlers the raw wire-type body
-        # and libwebrtc parses it with "(u@a{sv})".
-        self.assertEqual(sig.signature, '(ua{sv})')
-        self.assertEqual(sig.body, [[0, {}]])
+        # Flat dialect, measured against Firefox: its GLib side wraps the
+        # signal body one level before parsing, so the flat body is what
+        # arrives as the (ua{sv}) libwebrtc's g_variant_get("(u@a{sv})")
+        # demands; a struct-wrapped body arrives doubled and is rejected.
+        self.assertEqual(sig.signature, 'ua{sv}')
+        self.assertEqual(sig.body, [0, {}])
         self.assertEqual(sig.destination, ':1.42')
 
     def test_access_camera_default_token_when_options_empty(self):

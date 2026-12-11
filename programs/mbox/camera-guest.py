@@ -108,13 +108,14 @@ class Portal:
                     # bus.send is a coroutine: scheduling it without awaiting
                     # would silently drop the Response signal and leave the
                     # client (Firefox waits forever) hanging.
-                    # The signature is a struct-wrapped '(ua{sv})' on purpose:
-                    # GDBus hands signal handlers the raw wire-type body
-                    # (g_dbus_message_get_body), and libwebrtc parses it with
-                    # the format "(u@a{sv})"; a flat 'ua{sv}' body fails that
-                    # unchecked g_variant_get and the client sees garbage.
+                    # Flat 'ua{sv}', measured: Firefox's GLib side wraps the
+                    # signal body one level before parsing, so a struct-wrapped
+                    # '(ua{sv})' body arrives as '((ua{sv}))' and libwebrtc's
+                    # g_variant_get("(u@a{sv})") rejects it (GLib-CRITICAL in
+                    # the client, camera silently denied).  The flat body is
+                    # what survives that wrap and parses.
                     await self.bus.send(Message(path=path,interface='org.freedesktop.portal.Request',member='Response',
-                        message_type=MessageType.SIGNAL,signature='(ua{sv})',body=[[0,{}]],destination=msg.sender))
+                        message_type=MessageType.SIGNAL,signature='ua{sv}',body=[0,{}],destination=msg.sender))
                 self.loop.create_task(respond())
                 print(f'mbox: portal Response -> {path}', file=sys.stderr, flush=True)
                 return Message.new_method_return(msg,'o',[path])
