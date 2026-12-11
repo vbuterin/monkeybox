@@ -52,9 +52,10 @@ class FakeBus:
     def __init__(self):
         self.sent = []
 
-    def send(self, msg):
+    async def send(self, msg):
+        # dbus_next.aio.MessageBus.send is a coroutine; the handler must await
+        # it or the signal never leaves.
         self.sent.append(msg)
-        return None
 
 
 class PortalWireTests(unittest.TestCase):
@@ -65,8 +66,14 @@ class PortalWireTests(unittest.TestCase):
         self.portal = self.mod.Portal(self.bus, self.loop, Path('/nonexistent'))
 
     def drain(self):
-        # Let call_soon callbacks (the Response signal) run.
-        self.loop.run_until_complete(asyncio.sleep(0))
+        # Let the scheduled Response-signal task run to completion.
+        self.loop.run_until_complete(asyncio.sleep(0.01))
+
+    def tearDown(self):
+        # Run (and retire) any Response task the handler still holds so the
+        # interpreter does not report destroyed-but-pending tasks.
+        self.drain()
+        self.loop.close()
 
     # -- AccessCamera dialects ------------------------------------------------
     def test_access_camera_bare_signature(self):

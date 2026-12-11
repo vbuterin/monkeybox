@@ -95,10 +95,13 @@ class Portal:
                 if len(self.granted) >= 256 and msg.sender not in self.granted:
                     return Message.new_error(msg,'org.freedesktop.portal.Error.Failed','Too many clients')
                 self.granted.add(msg.sender)
-                def respond():
-                    self.bus.send(Message(path=path,interface='org.freedesktop.portal.Request',member='Response',
+                async def respond():
+                    # bus.send is a coroutine: scheduling it without awaiting
+                    # would silently drop the Response signal and leave the
+                    # client (Firefox waits forever) hanging.
+                    await self.bus.send(Message(path=path,interface='org.freedesktop.portal.Request',member='Response',
                         message_type=MessageType.SIGNAL,signature='ua{sv}',body=[0,{}],destination=msg.sender))
-                self.loop.call_soon(respond)
+                self.loop.create_task(respond())
                 return Message.new_method_return(msg,'o',[path])
             if msg.member == 'OpenPipeWireRemote' and msg.signature in OPTIONS_SIGNATURES and msg.sender in self.granted:
                 # Send only a guest-local remote FD. Await send completion before
