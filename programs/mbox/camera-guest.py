@@ -153,10 +153,10 @@ async def main():
         children.append(source); stream.close()
         bus = await MessageBus(bus_address=env['DBUS_SESSION_BUS_ADDRESS'],negotiate_unix_fd=True).connect()
         await bus.request_name('org.freedesktop.portal.Desktop')
+        loop = asyncio.get_running_loop()
         portal = Portal(bus, loop, runtime)
         services = [('session bus', dbus), ('PipeWire', pipewire),
                     ('WirePlumber', wireplumber), ('frame source', source)]
-        loop = asyncio.get_running_loop()
         bus.add_message_handler(portal.handle)
         # All apps in this opted-in VM can access the camera. This portal is
         # compatibility plumbing, NOT per-application security isolation.
