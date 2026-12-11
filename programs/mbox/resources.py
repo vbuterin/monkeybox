@@ -10,7 +10,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tomllib
 import runpy
 
 # Resolve explicitly: the installed helper runs with Python isolated mode (-I).

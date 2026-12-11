@@ -106,7 +106,7 @@ def end_session(count_empty):
     raises SystemExit into the finally, which re-enters this with the remaining
     child state and finishes the cleanup.
     """
-    global child, fd, pending, delivered, empty_sessions
+    global child, fd, delivered, empty_sessions
     if child is not None:
         try: selector.unregister(child.stdout)
         except (KeyError, ValueError): pass

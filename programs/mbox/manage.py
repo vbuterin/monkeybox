@@ -15,7 +15,6 @@ import subprocess
 import time
 import sys
 import tempfile
-import time
 
 GUEST_MEMORY = '@@GUEST_MEMORY@@'
 
