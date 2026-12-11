@@ -99,8 +99,13 @@ class Portal:
                     # bus.send is a coroutine: scheduling it without awaiting
                     # would silently drop the Response signal and leave the
                     # client (Firefox waits forever) hanging.
+                    # The signature is a struct-wrapped '(ua{sv})' on purpose:
+                    # GDBus hands signal handlers the raw wire-type body
+                    # (g_dbus_message_get_body), and libwebrtc parses it with
+                    # the format "(u@a{sv})"; a flat 'ua{sv}' body fails that
+                    # unchecked g_variant_get and the client sees garbage.
                     await self.bus.send(Message(path=path,interface='org.freedesktop.portal.Request',member='Response',
-                        message_type=MessageType.SIGNAL,signature='ua{sv}',body=[0,{}],destination=msg.sender))
+                        message_type=MessageType.SIGNAL,signature='(ua{sv})',body=[[0,{}]],destination=msg.sender))
                 self.loop.create_task(respond())
                 return Message.new_method_return(msg,'o',[path])
             if msg.member == 'OpenPipeWireRemote' and msg.signature in OPTIONS_SIGNATURES and msg.sender in self.granted:
@@ -112,6 +117,9 @@ class Portal:
                         return
                     with socket.socket(socket.AF_UNIX) as remote:
                         remote.connect(str(self.runtime/'pipewire-0'))
+                        # The fd travels in the method return's unix fd list;
+                        # libwebrtc reads it from there, not from a Response
+                        # signal (which it unsubscribed before this call).
                         await self.bus.send(Message.new_method_return(msg,'h',[0],unix_fds=[remote.fileno()]))
                 asyncio.create_task(send_remote())
                 return True
