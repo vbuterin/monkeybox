@@ -83,9 +83,14 @@ class Portal:
     def handle(self, msg):
         if msg.message_type != MessageType.METHOD_CALL: return
         # One stderr line per request: the box's stderr reaches the user's
-        # terminal, so this is the portal's only observable trace.
+        # terminal, so this is the portal's only observable trace.  For
+        # property calls the queried interface lives in body[0], which is
+        # what separates "queried Camera" from "queried something else".
+        arg0 = ''
+        if msg.interface == 'org.freedesktop.DBus.Properties' and msg.body:
+            arg0 = 'iface=' + repr(msg.body[0])[:60]
         print(f'mbox: portal {msg.member or msg.interface} sig={msg.signature!r} '
-              f'sender={msg.sender}', file=sys.stderr, flush=True)
+              f'sender={msg.sender} {arg0}', file=sys.stderr, flush=True)
         if msg.path == '/org/freedesktop/portal/desktop' and msg.interface == 'org.freedesktop.portal.Camera':
             if not self.camera_available:
                 return Message.new_error(msg,'org.freedesktop.portal.Error.NotAvailable','Camera stream ended; relaunch to grant capture again')
@@ -140,8 +145,8 @@ class Portal:
                 return Message.new_method_return(msg,'v',[props[msg.body[1]]])
         if msg.interface == 'org.freedesktop.portal.Request' and msg.member=='Close':
             return Message.new_method_return(msg)
-        print(f'mbox: portal UNHANDLED {msg.member} iface={msg.interface} sig={msg.signature!r}',
-              file=sys.stderr, flush=True)
+        print(f'mbox: portal UNHANDLED {msg.member} iface={msg.interface} '
+              f'sig={msg.signature!r} arg0={arg0}', file=sys.stderr, flush=True)
         return Message.new_error(msg,'org.freedesktop.DBus.Error.UnknownMethod','Camera-only guest portal')
 
 async def main():
