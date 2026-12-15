@@ -54,10 +54,14 @@ profile = policy['profile']
 validate_flags = policy['validate_flags']
 
 
-def shell_rc():
-    home = str(Path.home())
-    config = path(os.environ.get('XDG_CONFIG_HOME', home + '/.config'))
-    zdir = path(os.environ.get('ZDOTDIR', home))
+def shell_rc(destination_home=None):
+    # Default mode mounts the guest home at the host home path; private mode
+    # passes its standardized home, so destinations never name the host user.
+    # XDG lookups still read the host environment: they locate the sources.
+    real_home = str(Path.home())
+    home = real_home if destination_home is None else path(destination_home)
+    config = path(os.environ.get('XDG_CONFIG_HOME', real_home + '/.config'))
+    zdir = path(os.environ.get('ZDOTDIR', real_home))
     # Only files/directories conventionally containing startup code. No history,
     # credentials, fish_variables or whole config trees. Symlink source resolves
     # but its logical destination is retained.
@@ -169,7 +173,7 @@ def main():
         elif args.operation == 'lock-key':
             result = [policy['lock_key'](*args.arguments)]
         elif args.operation == 'shell-rc':
-            result = shell_rc()
+            result = shell_rc(args.arguments[0] if args.arguments else None)
         else:
             program, fc_list, target = args.arguments
             # Target is passed explicitly; no guest-provided paths are consulted.

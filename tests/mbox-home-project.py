@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix='mbox-home-project-') as tmp:
         for project in (home, home / 'project'):
             for ephemeral in ('0', '1'):
                 script = '''
-GUEST_HOME=$1; PROJECT=$2; PROJECT_STATE=$3; EPHEMERAL=$4
+GUEST_HOME=$1; PROJECT=$2; PROJECT_STATE=$3; EPHEMERAL=$4; PRIVATE=0
 MBOX_UID=1000; MBOX_GID=1000; RUN_AS_CALLER=1; RUN_AS_SPEC=''; DRY_RUN=1
 MOUNTS=()
 ''' + fragment + '\nprintf "%s\\0" "${MOUNTS[@]}"'

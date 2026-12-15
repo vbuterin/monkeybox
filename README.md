@@ -58,11 +58,14 @@ Without an application profile, networking is blocked. Shipped browser/agent
 profiles opt into internet; inspect `~/.mboxrc` or use `--no-config` for bare
 explicit-grant behavior. The current project is shared read-write at its
 canonical path; launching in your home instead uses the private guest home.
-Choose a small project directory rather than a directory full of sensitive files.
+`--private` shares only the active directory, and presents it as a standardized
+anonymous home (see below). Choose a small project directory rather than a
+directory full of sensitive files.
 
 | Option | Grant |
 |---|---|
 | `-f PATH...` | Selected existing files/directories, same-path read-write |
+| `--private` | Anonymous box: the active directory is the guest home at a standardized path (`/home/user`), the account is the generic unprivileged `user`; no host username, paths or state are visible |
 | `-i` | Public internet egress |
 | `-p PORT` | Guest access to one host TCP service (sbox's `--allow-port`) |
 | `--expose-port PORT` | Host access to one guest TCP service, on the same loopback port |
@@ -171,6 +174,19 @@ install applications.
   It is incompatible with `-d`, including `-d` supplied by a profile. Use
   `--no-config -e ...` to bypass such defaults. SIGKILL/host crashes may leave the
   temporary directory behind. This is cleanup, not secure erasure.
+- `--private`: the active directory **is** the guest home, mounted at the
+  standardized path `/home/user`, and the guest account is the generic
+  unprivileged `user` (the caller's numeric ids, so host-side file ownership is
+  unchanged). Processes see an ordinary single-user container host — the shape
+  of Docker's `/root` default and of CI runner homes — and nothing else: no
+  host username, group, home path, canonical project path or persistent guest
+  state. Whatever the invocation explicitly grants (`-f`, `-b`, `-P`, devices,
+  ports) still arrives at its canonical path or content; private mode hides
+  what is not granted, it does not rewrite grants. `-P` paths inside the
+  project keep home-relative guest paths, backed by state outside the shared
+  directory. Incompatible with `-d` and `-e`. Launching from the host home
+  itself therefore publishes the host home's contents as the guest home, by
+  definition of the mode; choose a small project directory.
 
 **CLI change:** `-e` no longer passes environment variables; use `--env NAME=value`.
 

@@ -25,6 +25,8 @@ agent: -i -p 8545
     preamble = '''#!/usr/bin/env bash
 set -euo pipefail
 STATE_ROOT="$HOME/state"; GUEST_HOME="$HOME"; CPUS=2; MEMORY=1024; NET_MODE=blocked
+MBOX_UID=$(id -u); MBOX_GID=$(id -g); MBOX_USER=user; MBOX_GROUP=user
+GUEST_BASH=/bin/bash
 RUN_AS_CALLER=1; RUN_AS_SPEC=''; SWAP_FIRMWARE=''
 usage() { :; }
 '''
@@ -115,7 +117,7 @@ if [ "${HOLD:-0}" = 1 ]; then touch "$HOME/ready"; sleep 30; fi
     assembly = source[source.index('# Ephemeral uses'):source.index('# Persisted paths usually')]
     cleanup = source[source.index('cleanup_nix_cache()'):source.index('# Install once,')]
     script = '''set -eu
-EPHEMERAL=1; DRY_RUN=0; GUEST_HOME="$HOME"; MBOX_UID=1000; MBOX_GID=1000
+EPHEMERAL=1; PRIVATE=0; DRY_RUN=0; GUEST_HOME="$HOME"; MBOX_UID=1000; MBOX_GID=1000
 EPHEMERAL_HOME=''; RESOURCE_ARGS=''; FONT_RUNTIME=''; NIX_CACHE_DIR=''; MOUNTS=()
 ''' + cleanup + '\ntrap cleanup_nix_cache EXIT\n' + assembly + '''
 printf '%s\\n' "$EPHEMERAL_HOME"

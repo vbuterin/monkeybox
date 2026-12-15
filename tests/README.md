@@ -24,6 +24,15 @@ per run, header/profile/mounts/session sections, teed stdout and stderr, the
 MBOX_DIAGNOSTICS=1 guest environment argument, the exit-trap footer with the
 msb system log, section order, and no logs directory without the flag.
 
+`python3 tests/mbox-private.py` dry-runs the real launcher with `--private`
+against a stub msb: the active directory mounts as the guest home at the
+standardized path, the account is the generic `user` in passwd/group and the
+environment, no host username, home path or canonical project path appears in
+any guest-visible argument, the sandbox name hashes the guest-visible path,
+`--project` selects the directory private mode presents, `-P` paths inside the
+project keep home-relative guest destinations, `-d`/`-e` are refused, and a
+default-mode control proves the harness detects the difference.
+
 ## Nested desktop lifetime regressions
 
 - `python3 tests/mbox-desktop-session-policy.py` runs the real supervisor and
@@ -136,9 +145,9 @@ before booting. Noctalia tests are intentionally not part of this project.
 
 ## Check tiers and source snapshots
 
-The `checks.x86_64-linux.policy` derivation runs twelve fast policy/helper scripts: source-package pins,
+The `checks.x86_64-linux.policy` derivation runs thirteen fast policy/helper scripts: source-package pins,
 resolver mocks, network assembly, camera host harness, options, audio policy, desktop IM defaults, XIM wiring, file mounts,
-home-project mounts, clipboard policy and preview. Network assembly is distinct
+home-project mounts, private-mode home assembly, clipboard policy and preview. Network assembly is distinct
 from its explicit Nix evaluation below. Use the explicit `nix build` gate above:
 flake-check summaries and cached/build-vs-run counts are not a test count.
 It deliberately

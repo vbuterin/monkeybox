@@ -17,6 +17,13 @@ This is an experimental implementation, not an independent security audit.
   to execute on the host. Rollbacks do not undo guest state migrations/writes.
   `-e` uses a private temporary host directory; cleanup is not secure erasure,
   and SIGKILL/crashes can leave it behind. Explicit shared/persisted paths survive.
+- `--private` presents the active directory as a standardized anonymous home
+  (`/home/user`, generic `user` account) so ordinary guest processes learn no
+  host username, path or state. This is a disclosure bound, not an anonymity
+  guarantee: the directory's contents remain fully visible to the guest, and
+  explicit grants (`-f`, `-b`, `-P`, `--read-only`, devices, ports) still expose
+  their canonical paths or contents. Guest-side network and font/device activity
+  can still fingerprint the environment the user chose to attach.
 - `-x` and `--exclusive-path` are advisory host locks for cooperating Monkeybox
   launches, not guest isolation or protection against host application writers.
   Stop all database writers before migrating or sharing a live profile.

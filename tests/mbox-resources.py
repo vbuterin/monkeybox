@@ -3,6 +3,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import shutil
 import tempfile
@@ -114,7 +115,11 @@ with tempfile.TemporaryDirectory(prefix='mbox-resources-') as tmp:
         apply = source[source.index('# Resolve profile'):source.index('if [ "$DESKTOP_LAYOUT_SET" = 1 ]')]
         # Absolute bash interpreter: sandboxed nix builds provide no
         # /usr/bin/env for a '#!/usr/bin/env bash' shebang.
-        fixture = '#!' + shutil.which('bash') + '\nset -eu\n' + parser + apply
+        # Identity variables the real script assigns before this region.
+        preamble = ('STATE_ROOT=%s; GUEST_HOME=%s; MBOX_UID=1000; MBOX_GID=100; '
+                    'MBOX_USER=%s; MBOX_GROUP=user; GUEST_BASH=/bin/bash\n'
+                    % (shlex.quote(str(home / 'state')), shlex.quote(str(home)), 'user'))
+        fixture = '#!' + shutil.which('bash') + '\nset -eu\n' + preamble + parser + apply
         fixture += '\nprintf "%s\\0" "$WAYLAND" "$SHELL_RC" "$PROJECT_DIR" "${CMD[@]}" "${EXTRA_MOUNTS[@]}"\n'
         fixture = fixture.replace('@@ALLOW_TCP@@', '').replace('@@PUBLISH_TCP@@', '')
         fixture = fixture.replace('@@PYTHON@@', 'python3').replace('@@RESOURCES@@', str(root / 'programs/mbox/resources.py'))

@@ -68,6 +68,7 @@
       python3 tests/mbox-xim-policy.py
       python3 tests/mbox-file-mounts.py
       python3 tests/mbox-home-project.py
+      python3 tests/mbox-private.py
       python3 tests/mbox-mount-dedupe.py
       python3 tests/mbox-diagnostics.py
       # xattr metadata tests require a host filesystem supporting user xattrs;

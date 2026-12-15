@@ -21,7 +21,7 @@ FLAGS = {
     '--host-loopback': (None, 'switch'), '--shell-rc': ('b', 'switch'),
     '--ephemeral': ('e', 'switch'), '--swap': ('s', 'switch'),
     '--app-home': ('d', 'switch'), '--exclusive': ('x', 'switch'),
-    '--gpu': ('g', 'switch'),
+    '--gpu': ('g', 'switch'), '--private': (None, 'switch'),
     '--no-visual': (None, 'switch'), '--no-clipboard': (None, 'switch'),
     '--no-audio': (None, 'switch'), '--no-microphone': (None, 'switch'),
     '--no-camera': (None, 'switch'), '--no-internet': (None, 'switch'),

@@ -48,7 +48,7 @@ def assemble(bind_fn, bind_ro_fn):
         frag = frag.replace('@@BIND@@', '"%s:%s"' % (bind, bind))
         frag = frag.replace('@@PERSIST@@', '')
         script = '''
-HOME=$1; GUEST_HOME=$1; PROJECT=$2; PROJECT_STATE=$3; EPHEMERAL=0
+HOME=$1; GUEST_HOME=$1; PROJECT=$2; PROJECT_STATE=$3; EPHEMERAL=0; PRIVATE=0
 MBOX_UID=1000; MBOX_GID=1000; RUN_AS_CALLER=1; RUN_AS_SPEC=''; DRY_RUN=1
 SHARE_STORE=0; NIX_CACHE_DIR=''; SHARE_PROFILE=0; SHELL_RC=0
 DIAGNOSTICS=0; DIAG_LOG=''

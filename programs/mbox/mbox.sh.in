@@ -47,7 +47,8 @@ STATE_ROOT="${MBOX_STATE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/mbox}"
 # otherwise look in ~/.microsandbox, not find the imported base image, and try to
 # reach a registry for it.
 export MSB_HOME="${MSB_HOME:-$STATE_ROOT/engine}"
-GUEST_HOME="$HOME"          # the guest home mirrors the host path so mounts line up
+GUEST_HOME="$HOME"          # the guest home mirrors the host path so mounts line up;
+                            # --private replaces it with a standardized anonymous home
 MBOX_UID="$(id -u)"
 MBOX_GID="$(id -g)"
 MBOX_USER="$(id -un)"
@@ -68,18 +69,6 @@ if [ -n "$RUN_AS_SPEC" ]; then
 elif [ "$RUN_AS_CALLER" = 1 ]; then
     USER_ARGS=(--user="$MBOX_UID:$MBOX_GID")
 fi
-
-mkdir -p "$STATE_ROOT"
-PASSWD_FILE="$STATE_ROOT/passwd"
-GROUP_FILE="$STATE_ROOT/group"
-{
-    printf 'root:x:0:0:root:/root:%s\n' "$GUEST_BASH"
-    printf '%s:x:%s:%s:mbox:%s:%s\n' "$MBOX_USER" "$MBOX_UID" "$MBOX_GID" "$GUEST_HOME" "$GUEST_BASH"
-} > "$PASSWD_FILE"
-{
-    printf 'root:x:0:\n'
-    printf '%s:x:%s:\n' "$MBOX_GROUP" "$MBOX_GID"
-} > "$GROUP_FILE"
 
 usage() {
     cat <<'USAGE'
@@ -112,6 +101,11 @@ Options:
   -v, --visual             Wayland/Xwayland bridge and automatic host/package font discovery
   -d, --app-home           Private home keyed by command + profile; do not share cwd
       --profile ID        Select an app-home profile (requires -d)
+      --private           Anonymous standardized home: the active directory is
+                          mounted as the guest home at /home/user, the account
+                          is the generic unprivileged `user`, and nothing else
+                          names the host — no username, group, home path or
+                          canonical project path (incompatible with -d and -e)
   -x, --exclusive          Refuse concurrent use of this persistent home
       --exclusive-path PATH  Also lock a shared host resource (repeatable)
       --migrate-home PATH Copy an old private home once into a new app home
@@ -203,6 +197,7 @@ CONFIG_FILE="${HOME}/.mboxrc"
 CONFIG_EXPLICIT=0
 SHELL_RC=0
 APP_HOME=0
+PRIVATE=0
 PROFILE_ID=""
 PROFILE_SET=0
 EXCLUSIVE=0
@@ -273,6 +268,7 @@ while [ $# -gt 0 ]; do
         --read-write) EXTRA_MOUNTS+=("$2"); shift 2 ;;
         --project) PROJECT_DIR="$2"; APP_HOME=0; shift 2 ;;
         -d | --app-home) APP_HOME=1; shift ;;
+        --private) PRIVATE=1; shift ;;
         --profile) PROFILE_ID="$2"; PROFILE_SET=1; shift 2 ;;
         -x | --exclusive) EXCLUSIVE=1; shift ;;
         --exclusive-path) EXCLUSIVE_PATHS+=("$2"); shift 2 ;;
@@ -409,6 +405,42 @@ fi
 if [ -n "$MIGRATE_HOME" ] && { [ "$APP_HOME" != 1 ] || [ "$EPHEMERAL" = 1 ]; }; then
     echo 'mbox: --migrate-home requires a persistent app home' >&2; exit 2
 fi
+if [ "$PRIVATE" = 1 ] && [ "$APP_HOME" = 1 ]; then
+    echo 'mbox: --private already mounts the active directory as the home; --app-home (-d) would replace it' >&2; exit 2
+fi
+if [ "$PRIVATE" = 1 ] && [ "$EPHEMERAL" = 1 ]; then
+    echo 'mbox: --private mounts the active directory as the home; --ephemeral (-e) would replace it' >&2; exit 2
+fi
+if [ "$PRIVATE" = 1 ]; then
+    # Private mode presents the box as an anonymous single-user container host:
+    # one unprivileged account in a standardized home — the non-root counterpart
+    # of Docker's HOME=/root and the shape of generic CI/container images. The
+    # caller's numeric ids stay, because the mounts map ownership to them and
+    # host-side file ownership must not change; every name the guest could read
+    # becomes the generic one, and the active directory becomes the home, so
+    # the host's username, group, home path and project path appear nowhere.
+    # Anything explicitly granted (-f, -b, -P, devices, ports) still lands at
+    # its canonical path: private mode hides what is not granted, it does not
+    # rewrite grants the user chose.
+    GUEST_HOME=/home/user
+    MBOX_USER=user
+    MBOX_GROUP=user
+fi
+
+# The account the guest resolves the run-as id against, generated for exactly
+# these ids and mounted over the image's. Written after option parsing so
+# private mode can genericize the names.
+mkdir -p "$STATE_ROOT"
+PASSWD_FILE="$STATE_ROOT/passwd"
+GROUP_FILE="$STATE_ROOT/group"
+{
+    printf 'root:x:0:0:root:/root:%s\n' "$GUEST_BASH"
+    printf '%s:x:%s:%s:mbox:%s:%s\n' "$MBOX_USER" "$MBOX_UID" "$MBOX_GID" "$GUEST_HOME" "$GUEST_BASH"
+} > "$PASSWD_FILE"
+{
+    printf 'root:x:0:\n'
+    printf '%s:x:%s:\n' "$MBOX_GROUP" "$MBOX_GID"
+} > "$GROUP_FILE"
 
 if [ "$DESKTOP_LAYOUT_SET" = 1 ] && { [ "$CLIPBOARD" != 1 ] || [ "$WAYLAND" != 1 ]; }; then
     echo 'mbox: --desktop-layout requires the nested desktop (-vc)' >&2
@@ -434,11 +466,17 @@ PROJECT="$(realpath -m -- "${PROJECT_DIR:-$PWD}")"
 # live shell in the same directory. Keep the home/persistence paths per project.
 # Kernel-generated UUID avoids PID reuse and collisions across parallel launches.
 read -r INVOCATION_ID < /proc/sys/kernel/random/uuid
-SANDBOX="mbox-$(printf '%s' "$PROJECT" | sha256sum | cut -c1-12)-$INVOCATION_ID"
+# The active directory's path as the guest sees it: its canonical host path by
+# default, the standardized private home when --private presents the directory
+# as an anonymous home. Only guest-visible paths may flow from this variable.
+GUEST_PROJECT="$PROJECT"
+if [ "$PRIVATE" = 1 ]; then GUEST_PROJECT="$GUEST_HOME"; fi
+SANDBOX="mbox-$(printf '%s' "$GUEST_PROJECT" | sha256sum | cut -c1-12)-$INVOCATION_ID"
 PROJECT_STATE="$STATE_ROOT/projects$PROJECT"
 if [ "$APP_HOME" = 1 ]; then
     APP_KEY=$( @@PYTHON@@ -I "@@RESOURCES@@" app-key -- "${CMD[0]}" "$PROFILE_ID" | tr -d '\000' )
     PROJECT="$GUEST_HOME"
+    GUEST_PROJECT="$PROJECT"
     PROJECT_STATE="$STATE_ROOT/apps/$APP_KEY"
     SANDBOX="mbox-${APP_KEY:0:12}-$INVOCATION_ID"
 fi
@@ -477,6 +515,7 @@ if [ "$DIAGNOSTICS" = 1 ]; then
         printf 'project: %s\n' "$PROJECT"
         printf 'state: %s\n' "$PROJECT_STATE"
         printf 'sandbox: %s\n' "$SANDBOX"
+        printf 'private: %s\n' "$PRIVATE"
     } >> "$DIAG_LOG"
     echo "mbox: diagnostics recording to $DIAG_LOG" >&2
     # From here every line the launcher or the guest produces is captured.
@@ -693,13 +732,25 @@ fi
 # Launching from host HOME is a home-only session, not a grant of the entire
 # host home. Keep the private home below and omit the conflicting project bind.
 # Canonicalize HOME too so a symlinked home cannot bypass this check.
-if [ "$PROJECT" != "$(realpath -m -- "$GUEST_HOME")" ]; then
+if [ "$PRIVATE" = 1 ]; then
+    # Private mode mounts the active directory as the standardized home, so
+    # the guest never learns its canonical host path. Launching from the host
+    # home is allowed and exposes that directory's contents by definition of
+    # the mode: the home is whatever directory the invocation selected.
+    MOUNTS+=(--mount-dir "$PROJECT:$GUEST_PROJECT:rw,nodev,nosuid,uid=$MBOX_UID,gid=$MBOX_GID")
+elif [ "$PROJECT" != "$(realpath -m -- "$GUEST_HOME")" ]; then
     MOUNTS+=(--mount-dir "$PROJECT:$PROJECT:rw,nodev,nosuid,uid=$MBOX_UID,gid=$MBOX_GID")
 fi
 
 # Ephemeral uses a unique host directory, mounted only at guest HOME. It is
 # never the host's entire /tmp and does not replace or delete persistent state.
-if [ "$EPHEMERAL" = 1 ]; then
+# Private mode has neither: the active directory already fills the home, so
+# nothing persists beyond what the directory itself holds.
+HOME_MOUNT=()
+HOME_BACKING=""
+if [ "$PRIVATE" = 1 ]; then
+    :
+elif [ "$EPHEMERAL" = 1 ]; then
     if [ "$DRY_RUN" = 1 ]; then
         EPHEMERAL_HOME=/tmp/mbox-home.DRY-RUN
     else
@@ -728,9 +779,10 @@ MOUNTS+=("${HOME_MOUNT[@]}")
 # console, which is where agentd's bulk transport lives — "serial port not found:
 # /sys/class/virtio-ports", and the sandbox exits with status 0 before the agent answers.
 add_persist() {
-    local p="$1" abs backing rel
+    local p="$1" abs backing rel dest
     abs="$(realpath -m -- "$p")"
     rel="${abs#/}"
+    dest="$abs"
     case "$abs" in
         "$HOME"|"$HOME"/*)
             if [ -n "${HOME_BACKING:-}" ]; then
@@ -739,9 +791,18 @@ add_persist() {
             fi
             ;;
     esac
+    # Private mode presents the project at the standardized home, so a
+    # persisted path inside it keeps its home-relative guest path instead of
+    # revealing the canonical host path. The backing stays under the state
+    # root, so the content still lives outside the shared directory.
+    if [ "$PRIVATE" = 1 ]; then
+        case "$abs" in
+            "$PROJECT"|"$PROJECT"/*) dest="$GUEST_PROJECT${abs#"$PROJECT"}" ;;
+        esac
+    fi
     backing="$PERSIST_ROOT/$rel"
     mkdir -p "$backing"
-    MOUNTS+=(--mount-dir "$backing:$abs:rw,uid=$MBOX_UID,gid=$MBOX_GID")
+    MOUNTS+=(--mount-dir "$backing:$dest:rw,uid=$MBOX_UID,gid=$MBOX_GID")
 }
 for p in @@PERSIST@@; do add_persist "$p"; done
 for p in "${EXTRA_PERSIST[@]}"; do add_persist "$p"; done
@@ -818,7 +879,10 @@ for m in "${EXTRA_RO_MOUNTS[@]}"; do
 done
 if [ "$SHELL_RC" = 1 ]; then
     RESOURCE_ARGS=$(mktemp)
-    @@PYTHON@@ -I "@@RESOURCES@@" shell-rc > "$RESOURCE_ARGS"
+    # Startup files land in the guest home — the host home path in default
+    # mode, the standardized private home in private mode — so -b never
+    # reveals the host home path even though the files are user content.
+    @@PYTHON@@ -I "@@RESOURCES@@" shell-rc "$GUEST_HOME" > "$RESOURCE_ARGS"
     mapfile -d '' -t rc_args < "$RESOURCE_ARGS"
     MOUNTS+=("${rc_args[@]}")
     rm -f -- "$RESOURCE_ARGS"; RESOURCE_ARGS=""
@@ -995,7 +1059,7 @@ declare -a ENVS=(
     -e "PATH=$ENV_BIN/bin${PATH_EXTRA:+:$PATH_EXTRA}:/usr/local/bin:/usr/bin:/bin"
     -e "SSL_CERT_FILE=$CACERT/etc/ssl/certs/ca-bundle.crt"
     -e "MBOX_SANDBOX=1"
-    -e "MBOX_PROJECT=$PROJECT"
+    -e "MBOX_PROJECT=$GUEST_PROJECT"
     -e "MBOX_SANDBOX_NAME=$SANDBOX"
     # A UTF-8 locale, or everything above the ASCII range breaks in three places at once:
     # output is written byte-wise, readline takes the high bits off the input, and python
@@ -1203,7 +1267,7 @@ BASE_ARGS=(
     "${ROOT_DISK[@]}"
     --cpus "$CPUS"
     --memory "$MEMORY"
-    --workdir "$PROJECT"
+    --workdir "$GUEST_PROJECT"
     "${PULL[@]}"
     --shell "$GUEST_BASH"
     "${MOUNTS[@]}"
