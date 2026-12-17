@@ -53,6 +53,13 @@ with tempfile.TemporaryDirectory(prefix='mbox-resources-') as tmp:
         config.write_text('version = 1\n[programs.pi]\nread_only = ["~/$(touch nope)"]\n')
         assert r.profile(config, 'pi') == []
         assert not (home / 'nope').exists()
+        # A # starts a comment only at a word start, as in sh: mid-word and
+        # quoted/escaped hashes are kept, never silently truncated.
+        lines = r.policy['parse_lines'](
+            'app: --env A=b#c -i # trailing comment\n'
+            'web: -i -- https://example.test/p#frag "#q" \\#e x#y #gone\n')
+        assert lines['programs']['app'] == {'flags': ['--env', 'A=b#c', '-i']}
+        assert lines['programs']['web']['args'] == ['https://example.test/p#frag', '#q', '#e', 'x#y']
 
         backing = home / 'stored-bashrc'; backing.write_text('# synthetic RC')
         (home / '.bashrc').symlink_to(backing)

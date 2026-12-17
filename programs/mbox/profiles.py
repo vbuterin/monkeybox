@@ -129,7 +129,7 @@ def parse_lines(text):
         name = name[2:] if section == 'abbreviations' else name
         if name in data[section]:
             raise ValueError(f'mboxrc line {number}: duplicate entry {name}')
-        tokens = shlex.split(body, comments=True, posix=True)
+        tokens = shlex.split(strip_comment(body), posix=True)
         entry = {'flags': []}
         index = 0
         while index < len(tokens):
@@ -167,6 +167,34 @@ def parse_lines(text):
                     entry['flags'].append(tokens[index]); index += 1
         data[section][name] = entry
     return data
+
+
+def strip_comment(body):
+    """Cut a shell-style comment: an unquoted # starts one only at a word start.
+
+    shlex's comments=True also cuts mid-word, silently truncating values such as
+    --env A=b#c or a URL fragment in application arguments.
+    """
+    quote, escaped, word_start = None, False, True
+    for index, char in enumerate(body):
+        if escaped:
+            escaped = False
+        elif quote:
+            if char == quote:
+                quote = None
+            elif char == '\\' and quote == '"':
+                escaped = True
+        elif char in ' \t':
+            word_start = True
+            continue
+        elif char == '#' and word_start:
+            return body[:index]
+        elif char == '\\':
+            escaped = True
+        elif char in '\'"':
+            quote = char
+        word_start = False
+    return body
 
 
 def load(config):
